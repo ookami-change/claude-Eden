@@ -1,0 +1,9 @@
+This repository distributes original orchestration, gateway and UI source code.
+It does not redistribute macOS/Apple SDK files, Ubuntu images or packages,
+Mihomo binaries, Chrome, third-party extensions, desktop applications, accounts,
+SSH keys, proxy subscriptions or credentials.
+Those components keep their own licenses and terms. Obtain them from their
+respective publishers and verify their signatures/checksums. In particular,
+Mihomo is a separate GPL-licensed dependency, not included in this MIT source release.
+The Mos application is neither bundled nor modified; the input adapter detects
+its public application identifier/event tag to keep mouse and trackpad behavior separate.

@@ -1,0 +1,10 @@
+#!/bin/bash
+set -euo pipefail
+export TZ=Asia/Singapore
+export LANG=en_SG.UTF-8
+export LANGUAGE=en_SG:en
+export http_proxy=http://127.0.0.1:18791
+export https_proxy=$http_proxy HTTP_PROXY=$http_proxy HTTPS_PROXY=$http_proxy
+export no_proxy=localhost,127.0.0.1,::1 NO_PROXY=localhost,127.0.0.1,::1
+unset ALL_PROXY all_proxy NODE_TLS_REJECT_UNAUTHORIZED PYTHONHTTPSVERIFY
+exec /usr/bin/claude "$@"

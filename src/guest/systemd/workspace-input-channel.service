@@ -1,0 +1,25 @@
+[Unit]
+Description=Workspace private input channel
+Requires=user-runtime-dir@1000.service
+After=systemd-modules-load.service lightdm.service user-runtime-dir@1000.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -I /usr/local/lib/workspace-input-channel.py
+Restart=always
+RestartSec=2
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_SETUID CAP_SETGID
+RestrictAddressFamilies=AF_UNIX
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/run/user/1000
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+LockPersonality=yes
+RestrictSUIDSGID=yes
+
+[Install]
+WantedBy=multi-user.target

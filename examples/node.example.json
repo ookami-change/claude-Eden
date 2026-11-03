@@ -1,0 +1,8 @@
+{
+  "server": "203.0.113.10",
+  "port": 443,
+  "sni": "node.example.invalid",
+  "password": "REPLACE_LOCALLY_DO_NOT_COMMIT",
+  "certificate_sha256": "REPLACE_WITH_VERIFIED_CERTIFICATE_SHA256",
+  "country": "SG"
+}

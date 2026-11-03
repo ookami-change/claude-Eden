@@ -1,0 +1,37 @@
+#!/usr/bin/python3
+"""OpenSSH ProxyCommand: public targets through Workspace; no local resolver."""
+import ipaddress
+import re
+import select
+import socket
+import sys
+
+host=sys.argv[1];port=int(sys.argv[2])
+if not 1<=port<=65535 or not re.fullmatch(r'[A-Za-z0-9_.-]{1,253}',host):
+    raise SystemExit('Invalid SSH target')
+try:
+    ip=ipaddress.ip_address(host)
+    if ip.version!=4 or not ip.is_global:raise SystemExit('Only public IPv4 SSH targets are permitted')
+except ValueError:pass
+with socket.create_connection(('127.0.0.1',18791),timeout=20) as remote:
+    remote.sendall(('CONNECT '+host+':'+str(port)+' HTTP/1.1\r\nHost: '+host+':'+str(port)+'\r\n\r\n').encode('ascii'))
+    response=b''
+    while not response.endswith(b'\r\n\r\n'):
+        data=remote.recv(1)
+        if not data or len(response)>4096:raise SystemExit('Workspace SG tunnel unavailable')
+        response+=data
+    if not response.startswith(b'HTTP/1.1 200 '):raise SystemExit('Workspace SG tunnel unavailable')
+    remote.settimeout(None)
+    inputs=[sys.stdin.buffer,remote]
+    while inputs:
+        ready,_,_=select.select(inputs,[],[])
+        for source in ready:
+            if source is remote:
+                data=remote.recv(65536)
+                if not data:raise SystemExit(0)
+                sys.stdout.buffer.write(data);sys.stdout.buffer.flush()
+            else:
+                data=sys.stdin.buffer.read1(65536)
+                if not data:
+                    remote.shutdown(socket.SHUT_WR);inputs.remove(sys.stdin.buffer)
+                else:remote.sendall(data)

@@ -1,0 +1,69 @@
+# 日常使用和维护
+
+下面的路径属于本参考实现，不要改成另一套正在使用的环境来试验。
+
+## 开启、暂停、关闭
+
+```sh
+# 打开窗口并验证专用出口
+python3 "$HOME/Library/Application Support/WorkspaceVM/isolated-vm/vm-manager.py" launch
+# 只看状态，不启动或修改网络
+python3 "$HOME/Library/Application Support/WorkspaceVM/isolated-vm/vm-manager.py" status
+# 保留 Guest 窗口和进程，断开专用外网
+python3 "$HOME/Library/Application Support/WorkspaceVM/isolated-vm/vm-manager.py" pause
+# 恢复时先检查完整性、节点及出口，再签发租约
+python3 "$HOME/Library/Application Support/WorkspaceVM/isolated-vm/vm-manager.py" resume
+# 请求 Guest 正常关机；应用退出时一并暂停专用网络
+python3 "$HOME/Library/Application Support/WorkspaceVM/isolated-vm/vm-manager.py" stop
+```
+
+Manager 和 Pause 应用调用相同控制器。Pause 后 VM 不能回退到直连，但宿主机日常网络继续按原有方式工作。重启使用正常 `stop`，确认 `status` 中已停止，再 `launch`；不要在未保存内容或无痕会话中无提示重启。
+
+## 输入与剪贴板
+
+原生菜单可切换自动剪贴板、触控板方向、小键盘恢复和滚轮倍率。公开版默认自动剪贴板关闭、滚轮 1×；开启共享后可传文字和图片。保存偏好只影响本应用，不修改 Mos。
+
+常用 ⌘ 编辑/浏览器组合键映射为 Linux Ctrl；终端复制/粘贴使用 Ctrl+Shift。⌘Q/H/M 保留 macOS 行为，带 Option/Control 的组合键不统一改写。Mac 中文输入法提交已确认文字，经专用输入通道传入，不借用剪贴板。应用特有快捷键需单独适配。
+
+## 可选 SSH 签名共享
+
+只选择真正需要暴露给 Guest 的现有 Ed25519 密钥。共享等于允许 Guest 用该身份认证；不会自动复制 `~/.ssh/config`、known_hosts、私钥或跳板机列表。
+
+在首次网络验收之前配置，示例路径必须换成自己的：
+
+```sh
+python3 tools/configure_ssh.py --key "$HOME/.ssh/selected_workspace_key"
+python3 "$HOME/Library/Application Support/WorkspaceVM/isolated-vm/workspace-ssh-agent.py" enable
+python3 tools/guest.py -- /usr/bin/runuser -u browser -- env SSH_AUTH_SOCK=/run/workspace-ssh/agent.sock ssh-add -l
+```
+
+不生成 SSH 私钥；使用对应的 `.pub`。当前自动加载器不提供交互式私钥解密流程，加密私钥的解锁/Keychain 集成需要自行扩展并测试，不能把加载失败当成密钥可用。不要为使用本工具而自动删除私钥密码。
+
+暂停/查看共享：
+
+```sh
+python3 "$HOME/Library/Application Support/WorkspaceVM/isolated-vm/workspace-ssh-agent.py" disable
+python3 "$HOME/Library/Application Support/WorkspaceVM/isolated-vm/workspace-ssh-agent.py" status --human
+```
+
+Guest SSH 配置指定受限 agent 与专用代理，默认 `ForwardAgent no`。首次 SSH 主机指纹必须从可信渠道核对。第三方程序需要 agent 时，在 Guest 自行设置 `SSH_AUTH_SOCK=/run/workspace-ssh/agent.sock`。SSH 开关与外网暂停是不同开关，两者都要满足才能正常使用。
+
+## 升级或修改配置
+
+1. 正常关闭 VM，单独备份整个私有状态目录和应用；备份含凭据，放在自己的受保护存储。
+2. 记录已使用的 Git 提交、目标提交、变更文件及原因。检查 `git diff`；只从核对过的源码更新应用/脚本。安装工具不自动覆盖已有环境。
+3. 节点、证书或 SSH allowlist 等变化后先复核语义。不要因为哈希不匹配就把全部当前文件“重新盖章”，不要设置一个永远返回 true 的就绪检查。
+4. 使用 `tools/check_runtime.py --pause-test` 生成新报告和候选。它要求已安装宿主机/Guest 代码与当前检出的源码一致；更新 Guest 文件用小块维护传输，保留原文件作回退。
+5. 查看候选与旧 `ready.json` 的差异后，使用具体候选 SHA-256 调用 `record_acceptance.py`。候选超过 15 分钟或文件已变化会被拒绝。旧基线会保留在私有目录。
+
+正常入口不能用于绕过失效的完整性基线。需要维护启动时，在已确认变更范围、保留备份后，由操作者从本地已审查的管理模块调用 `prepare()` 并启动已验证的原生 VM；这属于可信管理操作，不是日常“强制通过”按钮。先用空账号/离线页面复核，完成第 4、5 步后恢复正常入口。
+
+如果提示 `Components changed`，括号后的文件就是需要审查的对象；缺少技术基线会显示另一种原因。网页登录、套餐或扩展权限失败不应被当作组件被修改。
+
+## 维护异常与回退
+
+- 维护请求超时：先等当前请求结束并查看 VM 状态；不要连续并发 RPC。确认没有运行中的传输后再考虑正常重启。
+- 镜像首次安装失败：保留错误日志和原磁盘；安装器拒绝重复格式化非空文件系统。检查新环境后重新创建一套空工作目录，而不是覆盖已有工作。
+- 节点或证书失效：只暂停 Workspace，重新核对提供者配置。不要触碰日常 Clash、DNS 或全机防火墙。
+- 还原：在 Guest 停止后恢复同一份应用、配置、镜像与验收记录；不要用新代码配旧哈希。
+- 移除：先停止 VM、暂停通道、关闭 SSH agent，再移走本项目独立应用、LaunchAgent 和状态目录。确认备份后由本人删除；仓库没有自动全机清理脚本。

@@ -1,0 +1,71 @@
+#!/usr/bin/python3
+"""User-invoked host text -> guest CLIPBOARD; never reads the host clipboard.
+
+The host supplies one bounded UTF-8 payload only when its Paste action is invoked.
+There is no background sync, guest->host transfer, file sharing, or network socket.
+"""
+import base64
+import ctypes
+import ctypes.util
+import json
+import os
+import pwd
+import subprocess
+import sys
+import time
+# Base64 stays below Linux's per-argument limit, including at the UTF-8 boundary.
+MAX_BYTES=65536
+
+def decode_payload(payload):
+    data=base64.b64decode(payload,validate=True)
+    if len(data)>MAX_BYTES:raise ValueError('Text exceeds the Workspace paste limit')
+    text=data.decode('utf-8')
+    if '\x00' in text:raise ValueError('NUL characters are not supported')
+    return data
+
+def paste(data):
+    account=pwd.getpwnam('browser')
+    if os.geteuid()==0:
+        os.initgroups(account.pw_name,account.pw_gid);os.setgid(account.pw_gid);os.setuid(account.pw_uid)
+    os.environ.update(HOME=account.pw_dir,USER='browser',LOGNAME='browser',DISPLAY=':0',XAUTHORITY=account.pw_dir+'/.Xauthority')
+    proc=subprocess.Popen(['/usr/bin/xclip','-selection','clipboard','-in','-silent'],stdin=subprocess.PIPE,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=True)
+    proc.communicate(data,timeout=5)
+    if proc.returncode:raise RuntimeError('Guest clipboard is unavailable')
+    x=ctypes.CDLL(ctypes.util.find_library('X11'));xt=ctypes.CDLL(ctypes.util.find_library('Xtst'))
+    x.XOpenDisplay.argtypes=[ctypes.c_char_p];x.XOpenDisplay.restype=ctypes.c_void_p;display=x.XOpenDisplay(None)
+    if not display:raise RuntimeError('Workspace display is unavailable')
+    try:
+        # Wait for the initiating host shortcut to be released. Never release or
+        # override keys that the person is holding, and never send Return.
+        class State(ctypes.Structure):
+            _fields_=[('group',ctypes.c_ubyte),('locked_group',ctypes.c_ubyte),('base_group',ctypes.c_ushort),('latched_group',ctypes.c_ushort),('mods',ctypes.c_ubyte),('base_mods',ctypes.c_ubyte),('latched_mods',ctypes.c_ubyte),('locked_mods',ctypes.c_ubyte),('compat_state',ctypes.c_ubyte),('grab_mods',ctypes.c_ubyte),('compat_grab_mods',ctypes.c_ubyte),('lookup_mods',ctypes.c_ubyte),('compat_lookup_mods',ctypes.c_ubyte),('ptr_buttons',ctypes.c_ushort)]
+        x.XkbGetState.argtypes=[ctypes.c_void_p,ctypes.c_uint,ctypes.POINTER(State)]
+        clear=False
+        for _ in range(40):
+            state=State()
+            if x.XkbGetState(display,256,ctypes.byref(state))!=0:break
+            if not state.base_mods and not state.latched_mods:clear=True;break
+            time.sleep(.05)
+        if not clear:return {'clipboard_set':True,'paste_key_sent':False,'detail':'Release modifier keys, then press Ctrl+V inside Workspace.'}
+        x.XKeysymToKeycode.argtypes=[ctypes.c_void_p,ctypes.c_ulong];x.XKeysymToKeycode.restype=ctypes.c_ubyte
+        control=x.XKeysymToKeycode(display,0xffe3);v=x.XKeysymToKeycode(display,ord('v'))
+        if not control or not v:raise RuntimeError('Paste key mapping is unavailable')
+        xt.XTestFakeKeyEvent.argtypes=[ctypes.c_void_p,ctypes.c_uint,ctypes.c_int,ctypes.c_ulong]
+        x.XFlush.argtypes=[ctypes.c_void_p]
+        try:
+            for key,down in [(control,1),(v,1),(v,0),(control,0)]:
+                if not xt.XTestFakeKeyEvent(display,key,down,0):raise RuntimeError('Could not send the paste shortcut')
+            x.XFlush(display)
+        finally:
+            xt.XTestFakeKeyEvent(display,v,0,0);xt.XTestFakeKeyEvent(display,control,0,0);x.XFlush(display)
+        return {'clipboard_set':True,'paste_key_sent':True}
+    finally:
+        x.XCloseDisplay.argtypes=[ctypes.c_void_p];x.XCloseDisplay(display)
+
+if __name__=='__main__':
+    try:
+        if len(sys.argv)!=2:raise ValueError('One text payload is required')
+        result=paste(decode_payload(sys.argv[1]));print(json.dumps(result))
+    except Exception:
+        # Do not include payloads, subprocess arguments, or clipboard contents.
+        print(json.dumps({'error':'Workspace paste failed; no text was submitted.'}));raise SystemExit(1)

@@ -1,0 +1,8 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><title>Workspace 检查</title>
+<style>body{font:17px/1.7 system-ui;max-width:760px;margin:60px auto;padding:0 24px;color:#18352c;background:#f4f8f5}pre{white-space:pre-wrap;background:white;padding:20px;border-radius:12px}a{color:#216743}</style>
+<h1>Workspace 离线检查</h1>
+<p>此页不联网、不读取 Cookie，也不上传内容。浏览器页显示的语言和时区不能替代网络验收。</p>
+<pre id="output"></pre><p><a href="input-check.html">打开输入检查页</a></p>
+<p>管理员在宿主机运行 <code>tools/check_runtime.py --pause-test</code> 检查出口、直连隔离和暂停恢复；账号及扩展需要另外验证。</p>
+<script>document.querySelector('#output').textContent=JSON.stringify({language:navigator.language,languages:navigator.languages,timezone:Intl.DateTimeFormat().resolvedOptions().timeZone,userAgent:navigator.userAgent},null,2)</script></html>

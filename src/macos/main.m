@@ -1,0 +1,472 @@
+#import <Cocoa/Cocoa.h>
+#import <Virtualization/Virtualization.h>
+#import "workspace-input.h"
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <sys/stat.h>
+#include <sys/file.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include <poll.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <libproc.h>
+
+// No Ethernet, directory sharing, or generic host tunnel.
+// Clipboard sharing is explicitly enabled by the person, with a detachable port.
+// The only external network channel is an opaque stream to the fixed SG proxy.
+static NSString *rootPath;
+static BOOL running = YES;
+static void Log(NSString *s) { fprintf(stderr, "%s\n", [s UTF8String]); fflush(stderr); }
+static BOOL BridgeAllowed(void) {
+    NSData *data=[NSData dataWithContentsOfFile:[rootPath stringByAppendingPathComponent:@"bridge-lease.json"]];
+    NSDictionary *lease=data?[NSJSONSerialization JSONObjectWithData:data options:0 error:NULL]:nil;
+    if(![lease isKindOfClass:NSDictionary.class] || ![lease[@"allowed"] boolValue] || [lease[@"valid_until_epoch"] doubleValue]<NSDate.date.timeIntervalSince1970)return NO;
+    pid_t forward=[lease[@"forwarder_pid"] intValue];if(forward<2||kill(forward,0)!=0)return NO;
+    pid_t pid=[lease[@"pid"] intValue];char path[PROC_PIDPATHINFO_MAXSIZE]={0};
+    if(pid<2 || kill(pid,0)!=0 || proc_pidpath(pid,path,sizeof(path))<=0)return NO;
+    NSString *core=[[rootPath stringByDeletingLastPathComponent]stringByAppendingPathComponent:@"bin/mihomo"];
+    return [core isEqualToString:[NSString stringWithUTF8String:path]];
+}
+static BOOL WriteAll(int fd, const void *p, size_t n) {
+    while (n) { ssize_t k=write(fd,p,n); if(k<0 && errno==EINTR)continue; if(k<=0)return NO; p=(const char*)p+k;n-=k; } return YES;
+}
+static void Relay(int a,int b) {
+    int fds[2]={a,b};char buf[2][65536];size_t used[2]={0,0};BOOL open[2]={YES,YES},shut[2]={NO,NO};
+    for(int i=0;i<2;i++)fcntl(fds[i],F_SETFL,fcntl(fds[i],F_GETFL)|O_NONBLOCK);
+    while(running && BridgeAllowed() && (open[0]||open[1]||used[0]||used[1])) {
+        struct pollfd p[2];
+        for(int i=0;i<2;i++) {
+            short events=(open[i]&&used[i]<sizeof(buf[i])?POLLIN:0)|(used[1-i]?POLLOUT:0);
+            p[i]=(struct pollfd){events?fds[i]:-1,events,0};
+            if(!open[i]&&!used[i]&&!shut[i]){shutdown(fds[1-i],SHUT_WR);shut[i]=YES;}
+        }
+        int r=poll(p,2,1000);if(r<0&&errno==EINTR)continue;if(r<0)break;
+        for(int i=0;i<2;i++) {
+            if(used[1-i]&&(p[i].revents&POLLOUT)) {
+                ssize_t n=write(fds[i],buf[1-i],used[1-i]);
+                if(n>0){used[1-i]-=n;memmove(buf[1-i],buf[1-i]+n,used[1-i]);}
+                else if(n<0&&errno!=EAGAIN&&errno!=EINTR)return;
+            }
+            if(open[i]&&used[i]<sizeof(buf[i])&&(p[i].revents&(POLLIN|POLLHUP|POLLERR))) {
+                ssize_t n=read(fds[i],buf[i]+used[i],sizeof(buf[i])-used[i]);
+                if(n>0)used[i]+=n;
+                else if(n==0)open[i]=NO;
+                else if(errno!=EAGAIN&&errno!=EINTR)return;
+            }
+        }
+    }
+}
+@protocol WorkspaceEventRouting <NSObject>
+- (NSEvent*)prepareWorkspaceEvent:(NSEvent*)event;
+@end
+@interface WorkspaceApplication:NSApplication
+@property(weak) id<WorkspaceEventRouting> inputRouter;
+@end
+@implementation WorkspaceApplication
+- (void)sendEvent:(NSEvent*)event {
+    NSEvent *routed=self.inputRouter?[self.inputRouter prepareWorkspaceEvent:event]:event;
+    if(routed)[super sendEvent:routed];
+}
+@end
+@interface ConsoleHost:NSObject<NSApplicationDelegate,NSWindowDelegate,VZVirtualMachineDelegate,VZVirtioSocketListenerDelegate,WorkspaceEventRouting>
+@property(strong) VZVirtualMachine *vm;
+@property(strong) NSWindow *window;
+@property(strong) VZVirtioSocketListener *listener;
+@property(strong) VZDiskImageStorageDeviceAttachment *rootDisk;
+@property(strong) NSPipe *maintIn;
+@property(strong) NSPipe *maintOut;
+@property(strong) NSPipe *serialInput;
+@property(strong) NSFileHandle *serialOutput;
+@property(strong) dispatch_queue_t maintenanceQueue;
+@property(strong) dispatch_queue_t inputQueue;
+@property BOOL headless;
+@property int controlFD;
+@property int lockFD;
+@property BOOL shuttingDown;
+@property(strong) WorkspaceMachineView *machineView;
+@property(strong) NSMenu *wheelMenu;
+@property(strong) VZVirtioConsolePort *clipboardPort;
+@property NSUInteger scrollEventCount;
+@property NSUInteger trackpadEventCount;
+@property NSUInteger mouseEventCount;
+@property NSUInteger copyShortcutCount;
+@property NSUInteger pasteShortcutCount;
+@property NSUInteger controlShortcutCount;
+@property(strong) NSMutableIndexSet *commandShortcutKeys;
+@property(strong) NSDictionary *lastScrollMetadata;
+@property(strong) NSPipe *inputPortIn;
+@property(strong) NSPipe *inputPortOut;
+@property BOOL guestInputReady;
+@property NSUInteger inputSequence;
+@property(strong) NSDictionary *lastInputAck;
+@property double pendingScrollX;
+@property double pendingScrollY;
+@property NSPoint pendingScrollPosition;
+@property(strong) NSTimer *scrollTimer;
+@property(strong) id shortcutMonitor;
+- (void)sendGuestShortcut:(NSString*)key shifted:(BOOL)shifted;
+@end
+@implementation ConsoleHost
+- (void)sendInputPacket:(NSDictionary*)packet {
+    if(!self.guestInputReady)return;
+    NSMutableDictionary *message=[packet mutableCopy];message[@"seq"]=@(++self.inputSequence);
+    NSData *data=[NSJSONSerialization dataWithJSONObject:message options:0 error:NULL];
+    dispatch_async(self.inputQueue,^{
+        int fd=self.inputPortIn.fileHandleForWriting.fileDescriptor;
+        if(!WriteAll(fd,data.bytes,data.length)||!WriteAll(fd,"\n",1))
+            dispatch_async(dispatch_get_main_queue(),^{self.guestInputReady=NO;});
+    });
+}
+- (void)startInputChannel {
+    __weak ConsoleHost *weakHost=self;
+    NSMutableData *buffer=[NSMutableData data];
+    self.inputPortOut.fileHandleForReading.readabilityHandler=^(NSFileHandle *handle){
+        NSData *data=handle.availableData;if(!data.length){handle.readabilityHandler=nil;return;}
+        @synchronized(buffer){
+            [buffer appendData:data];if(buffer.length>32768){[buffer setLength:0];return;}
+            for(;;){
+                const char *bytes=buffer.bytes;const char *newline=memchr(bytes,'\n',buffer.length);
+                if(!newline)break;NSUInteger length=(NSUInteger)(newline-bytes);
+                NSData *line=[buffer subdataWithRange:NSMakeRange(0,length)];
+                [buffer replaceBytesInRange:NSMakeRange(0,length+1) withBytes:NULL length:0];
+                NSDictionary *ack=[NSJSONSerialization JSONObjectWithData:line options:0 error:NULL];
+                if([ack isKindOfClass:NSDictionary.class])dispatch_async(dispatch_get_main_queue(),^{
+                    ConsoleHost *host=weakHost;if(!host)return;
+                    if([ack[@"ready"]boolValue]&&[ack[@"protocol"]isEqual:@1])host.guestInputReady=YES;
+                    host.lastInputAck=ack;
+                });
+            }
+        }
+    };
+    self.scrollTimer=[NSTimer timerWithTimeInterval:1.0/60 repeats:YES block:^(__unused NSTimer *timer){
+        ConsoleHost *host=weakHost;if(!host||!host.guestInputReady)return;
+        double x=host.pendingScrollX,y=host.pendingScrollY;if(x==0&&y==0)return;
+        host.pendingScrollX=0;host.pendingScrollY=0;
+        [host sendInputPacket:@{@"op":@"scroll",@"x":@(fmax(-4096,fmin(4096,x))),@"y":@(fmax(-4096,fmin(4096,y))),@"mx":@((int)host.pendingScrollPosition.x),@"my":@((int)host.pendingScrollPosition.y)}];
+    }];
+    [NSRunLoop.mainRunLoop addTimer:self.scrollTimer forMode:NSRunLoopCommonModes];
+}
+- (NSEvent*)prepareWorkspaceEvent:(NSEvent*)event {
+    if(event.window!=self.window&&NSApp.keyWindow!=self.window)return event;
+    if(event.type==NSEventTypeScrollWheel){
+        self.scrollEventCount++;
+        BOOL trackpad=WorkspaceIsTrackpadEvent(event);
+        if(trackpad)self.trackpadEventCount++;else self.mouseEventCount++;
+        NSPoint pixels=WorkspaceGuestScroll(event,self.machineView.wheelMultiplier,self.machineView.correctTrackpadDirection);
+        self.lastScrollMetadata=@{@"precise":@(event.hasPreciseScrollingDeltas),@"trackpad":@(trackpad),@"phase":@(event.phase),@"momentum":@(event.momentumPhase),@"mos_marked":@(WorkspaceIsMosEvent(event)),@"source_pid":@(CGEventGetIntegerValueField(event.CGEvent,kCGEventSourceUnixProcessID)),@"mac_direction_inverted":@(event.isDirectionInvertedFromDevice),@"incoming_y":@(event.scrollingDeltaY),@"guest_pixels_y":@(pixels.y),@"private_channel":@(self.guestInputReady)};
+        if(!self.guestInputReady)return event;
+        NSPoint at=[self.machineView convertPoint:event.locationInWindow fromView:nil];
+        NSSize size=self.machineView.bounds.size;double scale=fmin(size.width/1440.0,size.height/900.0);
+        if(scale<=0)return nil;
+        double gx=(at.x-(size.width-1440*scale)/2)/scale;
+        double gy=900-(at.y-(size.height-900*scale)/2)/scale;
+        if(gx<0||gy<0||gx>=1440||gy>=900)return nil;
+        self.pendingScrollPosition=NSMakePoint(floor(gx),floor(gy));
+        self.pendingScrollX=fmax(-8192,fmin(8192,self.pendingScrollX+pixels.x));
+        self.pendingScrollY=fmax(-8192,fmin(8192,self.pendingScrollY+pixels.y));
+        // Consume the native scroll: the VM must receive exactly one input path.
+        return nil;
+    }
+    if(event.type==NSEventTypeFlagsChanged&&(event.keyCode==54||event.keyCode==55))return nil;
+    if(event.type==NSEventTypeKeyUp&&[self.commandShortcutKeys containsIndex:event.keyCode]){
+        [self.commandShortcutKeys removeIndex:event.keyCode];return nil;
+    }
+    if(event.type==NSEventTypeKeyDown&&(event.modifierFlags&NSEventModifierFlagCommand)&&
+       !(event.modifierFlags&(NSEventModifierFlagControl|NSEventModifierFlagOption))){
+        NSString *key=event.charactersIgnoringModifiers.lowercaseString;
+        if(!(event.modifierFlags&NSEventModifierFlagShift)&&(event.keyCode==8||[key isEqual:@"c"])){
+            [self.commandShortcutKeys addIndex:event.keyCode];
+            [self copyGuestClipboard:nil];return nil;
+        }
+        if(!(event.modifierFlags&NSEventModifierFlagShift)&&(event.keyCode==9||[key isEqual:@"v"])){
+            [self.commandShortcutKeys addIndex:event.keyCode];
+            [self pasteGuestClipboard:nil];return nil;
+        }
+        NSString *controlKey=WorkspaceControlShortcutKey(event);
+        if(controlKey){
+            [self.commandShortcutKeys addIndex:event.keyCode];
+            [self sendGuestShortcut:controlKey shifted:(event.modifierFlags&NSEventModifierFlagShift)!=0];return nil;
+        }
+    }
+    return event;
+}
+- (void)inputNotice:(NSString*)message {
+    NSAlert *alert=[NSAlert new];alert.messageText=@"Workspace 输入";alert.informativeText=message;
+    [alert addButtonWithTitle:@"好"];[alert beginSheetModalForWindow:self.window completionHandler:nil];
+}
+- (void)runGuestInputCommand:(NSArray*)argv completion:(void (^)(NSDictionary*))completion {
+    dispatch_async(self.inputQueue,^{@autoreleasepool{
+        NSDictionary *result=nil;int fd=socket(AF_UNIX,SOCK_STREAM,0);struct sockaddr_un addr={0};addr.sun_family=AF_UNIX;
+        NSString *path=[rootPath stringByAppendingPathComponent:@"control.sock"];strlcpy(addr.sun_path,path.fileSystemRepresentation,sizeof(addr.sun_path));
+        struct timeval tv={15,0};setsockopt(fd,SOL_SOCKET,SO_RCVTIMEO,&tv,sizeof(tv));setsockopt(fd,SOL_SOCKET,SO_SNDTIMEO,&tv,sizeof(tv));
+        if(connect(fd,(struct sockaddr*)&addr,sizeof(addr))==0){
+            NSDictionary *request=@{@"op":@"guest",@"request":@{@"argv":argv,@"timeout":@8}};
+            NSData *data=[NSJSONSerialization dataWithJSONObject:request options:0 error:NULL];
+            if(WriteAll(fd,data.bytes,data.length)&&WriteAll(fd,"\n",1)){
+                NSMutableData *reply=[NSMutableData data];char buffer[4096];
+                while(reply.length<65536){ssize_t count=read(fd,buffer,sizeof(buffer));if(count<=0)break;[reply appendBytes:buffer length:count];if(memchr(buffer,'\n',count))break;}
+                NSDictionary *outer=[NSJSONSerialization JSONObjectWithData:reply options:0 error:NULL];
+                if([outer isKindOfClass:NSDictionary.class]&&[outer[@"exit_code"] isEqual:@0]){
+                    NSString *stdoutText=[outer[@"stdout"] isKindOfClass:NSString.class]?outer[@"stdout"]:nil;
+                    NSData *output=[stdoutText dataUsingEncoding:NSUTF8StringEncoding];
+                    id parsed=output?[NSJSONSerialization JSONObjectWithData:output options:0 error:NULL]:nil;
+                    result=[parsed isKindOfClass:NSDictionary.class]?parsed:nil;
+                }
+            }
+        }
+        close(fd);dispatch_async(dispatch_get_main_queue(),^{completion(result);});
+    }});
+}
+- (BOOL)clipboardSharingActive {
+    VZSerialPortAttachment *attachment=self.clipboardPort.attachment;
+    return [attachment isKindOfClass:VZSpiceAgentPortAttachment.class]&&[(VZSpiceAgentPortAttachment*)attachment sharesClipboard];
+}
+- (void)pasteGuestClipboard:(id)sender {
+    if(self.vm.state!=VZVirtualMachineStateRunning)return;
+    self.pasteShortcutCount++;
+    if(self.guestInputReady){[self sendInputPacket:@{@"op":@"paste"}];return;}
+    // Native SPICE owns all clipboard formats, including images.
+    [self runGuestInputCommand:@[@"/usr/local/bin/workspace-input-bridge",@"paste"] completion:^(NSDictionary *result){
+        if(![result[@"shortcut_sent"]boolValue])[self inputNotice:@"未能粘贴，请先点击虚拟机中的输入框并松开修饰键，再试一次。"];
+    }];
+}
+- (void)copyGuestClipboard:(id)sender {
+    if(self.vm.state!=VZVirtualMachineStateRunning)return;
+    self.copyShortcutCount++;
+    if(self.guestInputReady){[self sendInputPacket:@{@"op":@"copy"}];return;}
+    [self runGuestInputCommand:@[@"/usr/local/bin/workspace-input-bridge",@"copy"] completion:^(NSDictionary *result){
+        if(![result[@"shortcut_sent"]boolValue])[self inputNotice:@"未能复制，请先在虚拟机中选中文本或图片，再试一次。"];
+    }];
+}
+- (void)sendGuestShortcut:(NSString*)key shifted:(BOOL)shifted {
+    if(self.vm.state!=VZVirtualMachineStateRunning)return;
+    if(!self.guestInputReady){[self inputNotice:@"输入通道尚未就绪，请稍后再试。请暂用虚拟机内的 Ctrl 快捷键。"];return;}
+    self.controlShortcutCount++;
+    [self sendInputPacket:@{@"op":@"shortcut",@"key":key,@"shifted":@(shifted)}];
+}
+- (void)commitGuestText:(NSString*)text {
+    if(self.vm.state!=VZVirtualMachineStateRunning)return;
+    NSData *data=[text dataUsingEncoding:NSUTF8StringEncoding];
+    if(!data.length||data.length>16384){[self inputNotice:@"本次输入过长，请使用复制粘贴。"];return;}
+    [self runGuestInputCommand:@[@"/usr/local/bin/workspace-input-bridge",@"text",[data base64EncodedStringWithOptions:0]] completion:^(NSDictionary *result){
+        if(![result[@"text_committed"]boolValue])[self inputNotice:@"文字未能输入，请保持目标输入框的焦点并松开修饰键后重试。"];
+    }];
+}
+- (void)toggleTrackpadDirection:(NSMenuItem*)item {
+    self.machineView.correctTrackpadDirection=!self.machineView.correctTrackpadDirection;
+    [[NSUserDefaults standardUserDefaults]setBool:self.machineView.correctTrackpadDirection forKey:@"WorkspaceCorrectTrackpadDirection"];
+    item.state=self.machineView.correctTrackpadDirection?NSControlStateValueOn:NSControlStateValueOff;
+}
+- (void)openInputCheck:(id)sender {
+    if(self.vm.state!=VZVirtualMachineStateRunning)return;
+    [self runGuestInputCommand:@[@"/usr/local/bin/workspace-open",@"input-check"] completion:^(NSDictionary *result){
+        if(![result[@"opened"]boolValue])[self inputNotice:@"未能打开输入检查页，请稍后重试。"];
+    }];
+}
+- (void)toggleClipboardSharing:(NSMenuItem*)item {
+    BOOL enabled=![self clipboardSharingActive];
+    // The runtime port's attachment is mutable. Detach entirely when disabled,
+    // rather than relying on a copied pre-boot configuration property.
+    if(enabled){VZSpiceAgentPortAttachment *attachment=[[VZSpiceAgentPortAttachment alloc]init];attachment.sharesClipboard=YES;self.clipboardPort.attachment=attachment;}
+    else self.clipboardPort.attachment=nil;
+    BOOL active=[self clipboardSharingActive];
+    [[NSUserDefaults standardUserDefaults]setBool:active forKey:@"WorkspaceAutomaticClipboardSharing"];item.state=active?NSControlStateValueOn:NSControlStateValueOff;
+}
+- (void)restoreKeypad:(id)sender {
+    [self runGuestInputCommand:@[@"/usr/local/bin/workspace-input-setup"] completion:^(NSDictionary *result){
+        [self inputNotice:[result[@"numlock_enabled"]boolValue]?@"虚拟机数字小键盘已开启。":@"未能恢复数字小键盘，请稍后重试。"];
+    }];
+}
+- (void)changeWheelSpeed:(NSMenuItem*)item {
+    double value=item.tag;if(value<1||value>8)return;
+    self.machineView.wheelMultiplier=value;[[NSUserDefaults standardUserDefaults]setDouble:value forKey:@"WorkspaceWheelMultiplier"];
+    for(NSMenuItem *choice in self.wheelMenu.itemArray)choice.state=choice==item?NSControlStateValueOn:NSControlStateValueOff;
+}
+- (BOOL)validateMenuItem:(NSMenuItem*)item {
+    if(item.action==@selector(pasteGuestClipboard:)||item.action==@selector(copyGuestClipboard:)||item.action==@selector(toggleClipboardSharing:))return self.vm.state==VZVirtualMachineStateRunning;
+    return YES;
+}
+- (void)changeChannel:(NSMenuItem*)item {
+    NSString *action=item.tag==1?@"pause":@"resume";
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0),^{
+        NSTask *task=[NSTask new];task.executableURL=[NSURL fileURLWithPath:@"/usr/bin/python3"];
+        task.arguments=@[@"-I",[rootPath stringByAppendingPathComponent:@"vm-manager.py"],action];
+        NSPipe *output=[NSPipe pipe];task.standardOutput=output;task.standardError=output;
+        NSError *error=nil;BOOL launched=[task launchAndReturnError:&error];
+        NSData *data=launched?[output.fileHandleForReading readDataToEndOfFile]:nil;
+        if(launched)[task waitUntilExit];
+        NSDictionary *result=data?[NSJSONSerialization JSONObjectWithData:data options:0 error:NULL]:nil;
+        NSString *message=!launched?error.localizedDescription:task.terminationStatus!=0?(result[@"error"]?:@"通道操作失败，保持离线。"):[action isEqual:@"pause"]?@"Workspace 全部组件已离线。日常网络照常使用。":@"SG 出口已核验，Workspace 全部组件已恢复联网。";
+        dispatch_async(dispatch_get_main_queue(),^{NSAlert *alert=[NSAlert new];alert.messageText=@"Workspace 联网开关";alert.informativeText=message;[alert addButtonWithTitle:@"好"];[alert beginSheetModalForWindow:self.window completionHandler:nil];});
+    });
+}
+- (BOOL)listener:(VZVirtioSocketListener*)listener shouldAcceptNewConnection:(VZVirtioSocketConnection*)connection fromSocketDevice:(VZVirtioSocketDevice*)device {
+    if(connection.destinationPort!=18791 || !BridgeAllowed())return NO;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0), ^{
+        @autoreleasepool {
+            int remote=socket(AF_INET,SOCK_STREAM,0);int one=1;setsockopt(remote,SOL_SOCKET,SO_NOSIGPIPE,&one,sizeof(one));
+            struct sockaddr_in addr={0};addr.sin_len=sizeof(addr);addr.sin_family=AF_INET;addr.sin_port=htons(18792);inet_pton(AF_INET,"127.0.0.1",&addr.sin_addr);
+            if(connect(remote,(struct sockaddr*)&addr,sizeof(addr))==0)Relay(connection.fileDescriptor,remote);
+            close(remote);dispatch_async(dispatch_get_main_queue(),^{[connection close];});
+        }
+    });return YES;
+}
+- (void)reply:(NSDictionary*)obj fd:(int)fd {NSData *d=[NSJSONSerialization dataWithJSONObject:obj options:0 error:NULL];WriteAll(fd,d.bytes,d.length);WriteAll(fd,"\n",1);close(fd);}
+- (void)handleControl:(int)fd data:(NSData*)data {
+    NSDictionary *r=[NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
+    if(![r isKindOfClass:NSDictionary.class]){[self reply:@{@"error":@"Invalid request"} fd:fd];return;}
+    NSString *op=r[@"op"];
+    if([op isEqual:@"status"]){[self reply:@{@"state":@(self.vm.state),@"network_devices":@(self.vm.networkDevices.count),@"shared_directories":@(self.vm.directorySharingDevices.count),@"transport":@"Virtio socket -> IPv4 SG gateway",@"socket_devices":@(self.vm.socketDevices.count),@"disk_caching_mode":@(self.rootDisk.cachingMode),@"disk_sync_mode":@(self.rootDisk.synchronizationMode),@"proxy_task_running":@(self.listener!=nil),@"memory_gib":@6,@"cpu_count":@4,@"input_version":@7,@"common_command_shortcuts":@YES,@"scroll_position_forwarding":@YES,@"private_input_channel_ready":@(self.guestInputReady),@"separate_input_responder":@(self.window.firstResponder==self.machineView),@"display_is_first_responder":@(self.window.firstResponder==self.machineView.displayView),@"last_input_ack":self.lastInputAck?:@{},@"application_event_router":@([NSApp isKindOfClass:WorkspaceApplication.class]),@"input_events":@{@"scroll":@(self.scrollEventCount),@"trackpad":@(self.trackpadEventCount),@"mouse":@(self.mouseEventCount),@"command_copy":@(self.copyShortcutCount),@"command_paste":@(self.pasteShortcutCount),@"command_control":@(self.controlShortcutCount),@"last_scroll":self.lastScrollMetadata?:@{}},@"host_input_method":@YES,@"copy_paste_shortcuts":@YES,@"trackpad_direction_correction":@(self.machineView.correctTrackpadDirection),@"automatic_clipboard_sharing":@([self clipboardSharingActive]),@"clipboard_port_present":@(self.clipboardPort!=nil),@"clipboard_attachment_connected":@(self.clipboardPort.attachment!=nil),@"clipboard_configured_enabled":@([[NSUserDefaults standardUserDefaults]boolForKey:@"WorkspaceAutomaticClipboardSharing"]),@"wheel_multiplier":@(self.machineView.wheelMultiplier)} fd:fd];}
+    else if([op isEqual:@"input-settings"]){
+        NSNumber *gain=r[@"wheel_multiplier"],*correct=r[@"trackpad_direction_correction"];
+        if((gain&&(![gain isKindOfClass:NSNumber.class]||![@[@1,@2,@4,@8]containsObject:gain]))||
+           (correct&&CFGetTypeID((__bridge CFTypeRef)correct)!=CFBooleanGetTypeID())){
+            [self reply:@{@"error":@"Invalid input setting"} fd:fd];return;
+        }
+        if(gain){self.machineView.wheelMultiplier=gain.doubleValue;[[NSUserDefaults standardUserDefaults]setDouble:gain.doubleValue forKey:@"WorkspaceWheelMultiplier"];for(NSMenuItem *item in self.wheelMenu.itemArray)item.state=item.tag==gain.intValue?NSControlStateValueOn:NSControlStateValueOff;}
+        if(correct){self.machineView.correctTrackpadDirection=correct.boolValue;[[NSUserDefaults standardUserDefaults]setBool:correct.boolValue forKey:@"WorkspaceCorrectTrackpadDirection"];}
+        [self reply:@{@"wheel_multiplier":@(self.machineView.wheelMultiplier),@"trackpad_direction_correction":@(self.machineView.correctTrackpadDirection)} fd:fd];
+    }
+    else if([op isEqual:@"stop"]){self.shuttingDown=YES;NSError *e=nil;BOOL ok=[self.vm requestStopWithError:&e];[self reply:@{@"requested":@(ok),@"error":e.localizedDescription?:@""} fd:fd];}
+
+    else if([op isEqual:@"show"]){[self.window orderFront:nil];[self reply:@{@"shown":@YES} fd:fd];}
+    else if([op isEqual:@"guest"]){
+        NSDictionary *request=r[@"request"]?:@{};
+        dispatch_async(self.maintenanceQueue,^{@autoreleasepool{
+            NSData *payload=[NSJSONSerialization dataWithJSONObject:request options:0 error:NULL];
+            if(!WriteAll(self.maintIn.fileHandleForWriting.fileDescriptor,payload.bytes,payload.length)||!WriteAll(self.maintIn.fileHandleForWriting.fileDescriptor,"\n",1)){[self reply:@{@"error":@"Maintenance channel unavailable"} fd:fd];return;}
+            NSMutableData *response=[NSMutableData data];char buffer[32768];
+            double timeout=MIN(MAX([request[@"timeout"] doubleValue],30),1200)+15;
+            NSDate *deadline=[NSDate dateWithTimeIntervalSinceNow:timeout];
+            while(running&&deadline.timeIntervalSinceNow>0&&response.length<3*1024*1024){
+                struct pollfd p={self.maintOut.fileHandleForReading.fileDescriptor,POLLIN,0};int status=poll(&p,1,1000);
+                if(status<0&&errno==EINTR)continue;if(status<0)break;
+                if(p.revents&(POLLIN|POLLHUP)){ssize_t n=read(p.fd,buffer,sizeof(buffer));if(n<=0)break;[response appendBytes:buffer length:(NSUInteger)n];if(memchr(buffer,'\n',(size_t)n)){WriteAll(fd,response.bytes,response.length);close(fd);return;}}
+            }
+            [self reply:@{@"error":@"Guest maintenance timed out; guest may still be booting"} fd:fd];
+        }});
+    }else [self reply:@{@"error":@"Unknown operation"} fd:fd];
+}
+- (void)startControl {
+    NSString *path=[rootPath stringByAppendingPathComponent:@"control.sock"];unlink(path.fileSystemRepresentation);int fd=socket(AF_UNIX,SOCK_STREAM,0);self.controlFD=fd;
+    struct sockaddr_un a={0};a.sun_family=AF_UNIX;strlcpy(a.sun_path,path.fileSystemRepresentation,sizeof(a.sun_path));
+    if(bind(fd,(struct sockaddr*)&a,sizeof(a))||listen(fd,8)){Log(@"Control socket failed");exit(2);}chmod(a.sun_path,0600);
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0),^{while(running){int c=accept(fd,NULL,NULL);if(c<0){if(errno==EINTR)continue;break;}
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0),^{@autoreleasepool{
+            uid_t uid;gid_t gid;if(getpeereid(c,&uid,&gid)||uid!=getuid()){close(c);return;}
+            struct timeval tv={15,0};setsockopt(c,SOL_SOCKET,SO_RCVTIMEO,&tv,sizeof(tv));int one=1;setsockopt(c,SOL_SOCKET,SO_NOSIGPIPE,&one,sizeof(one));
+            NSMutableData *d=[NSMutableData data];char b;while(d.length<1048576&&read(c,&b,1)==1){if(b=='\n')break;[d appendBytes:&b length:1];}
+            dispatch_async(dispatch_get_main_queue(),^{[self handleControl:c data:d];});
+        }});
+    }});
+}
+- (VZVirtioConsolePortConfiguration*)port:(NSString*)name input:(NSPipe*)input output:(NSPipe*)output {
+    VZVirtioConsolePortConfiguration *port=[[VZVirtioConsolePortConfiguration alloc]init];port.name=name;port.isConsole=NO;
+    port.attachment=[[VZFileHandleSerialPortAttachment alloc]initWithFileHandleForReading:input.fileHandleForReading fileHandleForWriting:output.fileHandleForWriting];return port;
+}
+- (void)applicationDidFinishLaunching:(NSNotification*)note {
+    ((WorkspaceApplication*)NSApp).inputRouter=self;
+    self.commandShortcutKeys=[NSMutableIndexSet new];
+    [[NSUserDefaults standardUserDefaults]registerDefaults:@{@"WorkspaceAutomaticClipboardSharing":@NO,@"WorkspaceWheelMultiplier":@1,@"WorkspaceCorrectTrackpadDirection":@YES}];
+    NSUserDefaults *inputDefaults=NSUserDefaults.standardUserDefaults;
+    if([inputDefaults integerForKey:@"WorkspaceInputRouterVersion"]<1){
+        [inputDefaults setBool:YES forKey:@"WorkspaceCorrectTrackpadDirection"];
+        if([inputDefaults doubleForKey:@"WorkspaceWheelMultiplier"]<1||[inputDefaults doubleForKey:@"WorkspaceWheelMultiplier"]>8)[inputDefaults setDouble:2 forKey:@"WorkspaceWheelMultiplier"];
+        [inputDefaults setInteger:1 forKey:@"WorkspaceInputRouterVersion"];
+    }
+    self.inputQueue=dispatch_queue_create("org.workspacevm.input",DISPATCH_QUEUE_SERIAL);
+    self.lockFD=open([[rootPath stringByAppendingPathComponent:@"vm.lock"]fileSystemRepresentation],O_CREAT|O_RDWR,0600);
+    if(flock(self.lockFD,LOCK_EX|LOCK_NB)!=0){Log(@"VM already running");exit(1);}
+    VZVirtualMachineConfiguration *cfg=[VZVirtualMachineConfiguration new];
+    VZLinuxBootLoader *boot=[[VZLinuxBootLoader alloc]initWithKernelURL:[NSURL fileURLWithPath:[rootPath stringByAppendingPathComponent:@"images/kernel"]]];
+    BOOL installed=[[NSFileManager defaultManager]fileExistsAtPath:[rootPath stringByAppendingPathComponent:@"os-installed.json"]];
+    boot.initialRamdiskURL=[NSURL fileURLWithPath:[rootPath stringByAppendingPathComponent:installed?@"images/initrd":@"images/installer-initrd"]];
+    boot.commandLine=@"root=/dev/vda rw console=hvc0 net.ifnames=0 ds=nocloud";
+    cfg.bootLoader=boot;cfg.platform=[[VZGenericPlatformConfiguration alloc]init];cfg.CPUCount=4;cfg.memorySize=6ULL*1024*1024*1024;
+    cfg.networkDevices=@[];cfg.socketDevices=@[[[VZVirtioSocketDeviceConfiguration alloc]init]];cfg.directorySharingDevices=@[];cfg.entropyDevices=@[[[VZVirtioEntropyDeviceConfiguration alloc]init]];
+    NSMutableArray *disks=[NSMutableArray array];NSError *error=nil;
+    BOOL provisioned=[[NSFileManager defaultManager]fileExistsAtPath:[rootPath stringByAppendingPathComponent:@"browser-provisioned.json"]];
+    NSArray *diskNames=provisioned?@[@"images/root.raw"]:@[@"images/root.raw",@"seed.iso"];
+    for(NSString *name in diskNames){
+        VZDiskImageStorageDeviceAttachment *a=[[VZDiskImageStorageDeviceAttachment alloc]initWithURL:[NSURL fileURLWithPath:[rootPath stringByAppendingPathComponent:name]] readOnly:[name isEqual:@"seed.iso"] cachingMode:VZDiskImageCachingModeCached synchronizationMode:VZDiskImageSynchronizationModeFull error:&error];
+        if(!a){Log(error.localizedDescription);exit(2);}if([name isEqual:@"images/root.raw"])self.rootDisk=a;[disks addObject:[[VZVirtioBlockDeviceConfiguration alloc]initWithAttachment:a]];
+    }cfg.storageDevices=disks;
+    self.serialInput=[NSPipe pipe];NSString *log=[rootPath stringByAppendingPathComponent:@"logs/serial.log"];
+    [[NSFileManager defaultManager]createFileAtPath:log contents:nil attributes:@{NSFilePosixPermissions:@0600}];self.serialOutput=[NSFileHandle fileHandleForWritingAtPath:log];
+    VZVirtioConsoleDeviceSerialPortConfiguration *serial=[[VZVirtioConsoleDeviceSerialPortConfiguration alloc]init];serial.attachment=[[VZFileHandleSerialPortAttachment alloc]initWithFileHandleForReading:self.serialInput.fileHandleForReading fileHandleForWriting:self.serialOutput];cfg.serialPorts=@[serial];
+    self.maintIn=[NSPipe pipe];self.maintOut=[NSPipe pipe];
+    VZVirtioConsoleDeviceConfiguration *console=[[VZVirtioConsoleDeviceConfiguration alloc]init];
+    console.ports[0]=[self port:@"workspace.maint" input:self.maintIn output:self.maintOut];
+    VZVirtioConsolePortConfiguration *clipboard=[[VZVirtioConsolePortConfiguration alloc]init];clipboard.name=VZSpiceAgentPortAttachment.spiceAgentPortName;clipboard.isConsole=NO;
+    VZSpiceAgentPortAttachment *clipboardAttachment=[[VZSpiceAgentPortAttachment alloc]init];clipboardAttachment.sharesClipboard=[[NSUserDefaults standardUserDefaults]boolForKey:@"WorkspaceAutomaticClipboardSharing"];clipboard.attachment=clipboardAttachment;
+    self.inputPortIn=[NSPipe pipe];self.inputPortOut=[NSPipe pipe];
+    console.ports[2]=[self port:@"org.workspacevm.input" input:self.inputPortIn output:self.inputPortOut];
+    console.ports[1]=clipboard;cfg.consoleDevices=@[console];
+    [self startInputChannel];
+    VZVirtioGraphicsDeviceConfiguration *gfx=[[VZVirtioGraphicsDeviceConfiguration alloc]init];gfx.scanouts=@[[[VZVirtioGraphicsScanoutConfiguration alloc]initWithWidthInPixels:1440 heightInPixels:900]];cfg.graphicsDevices=@[gfx];
+    cfg.keyboards=@[[[VZUSBKeyboardConfiguration alloc]init]];cfg.pointingDevices=@[[[VZUSBScreenCoordinatePointingDeviceConfiguration alloc]init]];
+    if(![cfg validateWithError:&error]){Log(error.localizedDescription);exit(2);}
+    self.maintenanceQueue=dispatch_queue_create("org.workspacevm.maintenance",DISPATCH_QUEUE_SERIAL);
+    self.vm=[[VZVirtualMachine alloc]initWithConfiguration:cfg];self.vm.delegate=self;
+    self.clipboardPort=((VZVirtioConsoleDevice*)self.vm.consoleDevices.firstObject).ports[1];
+    if(![[NSUserDefaults standardUserDefaults]boolForKey:@"WorkspaceAutomaticClipboardSharing"])self.clipboardPort.attachment=nil;
+    self.listener=[VZVirtioSocketListener new];self.listener.delegate=self;
+    [(VZVirtioSocketDevice*)self.vm.socketDevices.firstObject setSocketListener:self.listener forPort:18791];
+    self.window=[[NSWindow alloc]initWithContentRect:NSMakeRect(60,60,1152,720) styleMask:(NSWindowStyleMaskTitled|NSWindowStyleMaskClosable|NSWindowStyleMaskMiniaturizable|NSWindowStyleMaskResizable) backing:NSBackingStoreBuffered defer:NO];self.window.title=@"Workspace VM";self.window.delegate=self;self.window.acceptsMouseMovedEvents=YES;
+    WorkspaceMachineView *view=[[WorkspaceMachineView alloc]initWithFrame:self.window.contentView.bounds];self.machineView=view;view.wheelMultiplier=[[NSUserDefaults standardUserDefaults]doubleForKey:@"WorkspaceWheelMultiplier"];if(view.wheelMultiplier<1||view.wheelMultiplier>8)view.wheelMultiplier=2;view.correctTrackpadDirection=[[NSUserDefaults standardUserDefaults]boolForKey:@"WorkspaceCorrectTrackpadDirection"];__weak ConsoleHost *weakHost=self;view.commitTextHandler=^(NSString *text){[weakHost commitGuestText:text];};view.copyHandler=^{[weakHost copyGuestClipboard:nil];};view.pasteHandler=^{[weakHost pasteGuestClipboard:nil];};view.controlShortcutHandler=^(NSString *key,BOOL shifted){[weakHost sendGuestShortcut:key shifted:shifted];};view.autoresizingMask=NSViewWidthSizable|NSViewHeightSizable;view.virtualMachine=self.vm;view.capturesSystemKeys=NO;self.window.contentView=view;[self.window makeFirstResponder:view];
+    NSMenu *bar=[NSMenu new];NSMenuItem *menuItem=[NSMenuItem new];[bar addItem:menuItem];NSMenu *appMenu=[NSMenu new];
+    NSMenuItem *pause=[appMenu addItemWithTitle:@"暂停 Workspace 联网" action:@selector(changeChannel:) keyEquivalent:@""];pause.tag=1;pause.target=self;
+    NSMenuItem *resume=[appMenu addItemWithTitle:@"恢复 Workspace 专用联网" action:@selector(changeChannel:) keyEquivalent:@""];resume.tag=2;resume.target=self;
+    [appMenu addItem:NSMenuItem.separatorItem];[appMenu addItemWithTitle:@"退出 Workspace Browser" action:@selector(terminate:) keyEquivalent:@"q"];menuItem.submenu=appMenu;NSApp.mainMenu=bar;
+    NSMenuItem *editItem=[[NSMenuItem alloc]initWithTitle:@"编辑" action:NULL keyEquivalent:@""];[bar addItem:editItem];NSMenu *editMenu=[[NSMenu alloc]initWithTitle:@"编辑"];editItem.submenu=editMenu;
+    NSMenuItem *nativeUndo=[editMenu addItemWithTitle:@"撤销" action:@selector(undo:) keyEquivalent:@"z"];nativeUndo.target=view;
+    NSMenuItem *nativeRedo=[editMenu addItemWithTitle:@"重做" action:@selector(redo:) keyEquivalent:@"z"];nativeRedo.target=view;nativeRedo.keyEquivalentModifierMask=NSEventModifierFlagCommand|NSEventModifierFlagShift;
+    [editMenu addItem:NSMenuItem.separatorItem];
+    NSMenuItem *nativeCut=[editMenu addItemWithTitle:@"剪切" action:@selector(cut:) keyEquivalent:@"x"];nativeCut.target=view;
+    NSMenuItem *nativeCopy=[editMenu addItemWithTitle:@"复制" action:@selector(copy:) keyEquivalent:@"c"];nativeCopy.target=view;
+    NSMenuItem *nativePaste=[editMenu addItemWithTitle:@"粘贴" action:@selector(paste:) keyEquivalent:@"v"];nativePaste.target=view;
+    [editMenu addItem:NSMenuItem.separatorItem];NSMenuItem *nativeAll=[editMenu addItemWithTitle:@"全选" action:@selector(selectAll:) keyEquivalent:@"a"];nativeAll.target=view;
+    self.shortcutMonitor=[NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent*(NSEvent *event){
+        ConsoleHost *host=weakHost;
+        if(host&&(event.window==host.window||NSApp.keyWindow==host.window)&&(WorkspaceClipboardShortcut(event)||WorkspaceControlShortcutKey(event))){
+            [host.commandShortcutKeys addIndex:event.keyCode];[host.machineView performKeyEquivalent:event];return nil;
+        }return event;
+    }];
+    NSMenuItem *inputItem=[[NSMenuItem alloc]initWithTitle:@"输入" action:NULL keyEquivalent:@""];[bar addItem:inputItem];NSMenu *inputMenu=[[NSMenu alloc]initWithTitle:@"输入"];inputItem.submenu=inputMenu;
+    NSMenuItem *copy=[inputMenu addItemWithTitle:@"复制虚拟机中的选中内容" action:@selector(copyGuestClipboard:) keyEquivalent:@""];copy.target=self;
+    NSMenuItem *paste=[inputMenu addItemWithTitle:@"粘贴到虚拟机" action:@selector(pasteGuestClipboard:) keyEquivalent:@""];paste.target=self;
+    NSMenuItem *sharing=[inputMenu addItemWithTitle:@"自动共享剪贴板（文本和图片）" action:@selector(toggleClipboardSharing:) keyEquivalent:@""];sharing.target=self;sharing.state=[self clipboardSharingActive]?NSControlStateValueOn:NSControlStateValueOff;
+    NSMenuItem *check=[inputMenu addItemWithTitle:@"打开输入检查页" action:@selector(openInputCheck:) keyEquivalent:@""];check.target=self;
+    [inputMenu addItem:NSMenuItem.separatorItem];NSMenuItem *keypad=[inputMenu addItemWithTitle:@"恢复数字小键盘" action:@selector(restoreKeypad:) keyEquivalent:@""];keypad.target=self;
+    NSMenuItem *trackpad=[inputMenu addItemWithTitle:@"触控板滚动方向与 Mac 一致" action:@selector(toggleTrackpadDirection:) keyEquivalent:@""];trackpad.target=self;trackpad.state=view.correctTrackpadDirection?NSControlStateValueOn:NSControlStateValueOff;
+    NSMenuItem *speed=[inputMenu addItemWithTitle:@"鼠标滚轮速度" action:nil keyEquivalent:@""];self.wheelMenu=[[NSMenu alloc]initWithTitle:@"鼠标滚轮速度"];speed.submenu=self.wheelMenu;
+    for(NSNumber *factor in @[@1,@2,@4,@8]){NSMenuItem *choice=[self.wheelMenu addItemWithTitle:[NSString stringWithFormat:@"%@×%@",factor,factor.intValue==1?@"（默认）":@""] action:@selector(changeWheelSpeed:) keyEquivalent:@""];choice.tag=factor.intValue;choice.target=self;choice.state=view.wheelMultiplier==factor.doubleValue?NSControlStateValueOn:NSControlStateValueOff;}
+    [self startControl];
+    [self.vm startWithCompletionHandler:^(NSError *e){if(e){Log(e.localizedDescription);[NSApp terminate:nil];}else{
+        Log(@"VM started: no network device; fixed SG console transport");
+        NSDictionary *clock=@{@"op":@"guest",@"request":@{@"host_epoch":@(NSDate.date.timeIntervalSince1970),@"timeout":@90}};
+        int sink=open("/dev/null",O_WRONLY);[self handleControl:sink data:[NSJSONSerialization dataWithJSONObject:clock options:0 error:NULL]];
+        dispatch_async(self.maintenanceQueue,^{dispatch_async(dispatch_get_main_queue(),^{
+            NSDictionary *fresh=@{@"op":@"guest",@"request":@{@"host_epoch":@(NSDate.date.timeIntervalSince1970),@"timeout":@30}};
+            [self handleControl:open("/dev/null",O_WRONLY) data:[NSJSONSerialization dataWithJSONObject:fresh options:0 error:NULL]];
+        });});
+        if(!self.headless)[self.window orderFront:nil];
+    }}];
+}
+- (BOOL)windowShouldClose:(NSWindow*)window {self.shuttingDown=YES;NSError *e=nil;[self.vm requestStopWithError:&e];return NO;}
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication*)sender {if(self.vm.state==VZVirtualMachineStateRunning){self.shuttingDown=YES;NSError *e=nil;[self.vm requestStopWithError:&e];return NSTerminateCancel;}return NSTerminateNow;}
+- (void)guestDidStopVirtualMachine:(VZVirtualMachine*)vm {running=NO;Log(@"Guest stopped cleanly");[NSApp terminate:nil];}
+- (void)virtualMachine:(VZVirtualMachine*)vm didStopWithError:(NSError*)error {running=NO;Log(error.localizedDescription);[NSApp terminate:nil];}
+- (BOOL)applicationShouldHandleReopen:(NSApplication*)app hasVisibleWindows:(BOOL)flag {[self.window orderFront:nil];return YES;}
+- (void)applicationWillTerminate:(NSNotification*)note {
+    running=NO;close(self.controlFD);unlink([[rootPath stringByAppendingPathComponent:@"control.sock"]fileSystemRepresentation]);
+    if([[NSFileManager defaultManager]fileExistsAtPath:[rootPath stringByAppendingPathComponent:@"ready.json"]]) {
+        NSData *closed=[NSJSONSerialization dataWithJSONObject:@{@"allowed":@NO,@"valid_until_epoch":@0,@"reason":@"browser closed"} options:0 error:NULL];
+        [closed writeToFile:[rootPath stringByAppendingPathComponent:@"bridge-lease.json"] atomically:YES];
+        NSTask *task=[NSTask new];task.executableURL=[NSURL fileURLWithPath:@"/usr/bin/python3"];task.arguments=@[@"-I",[rootPath stringByAppendingPathComponent:@"vm-manager.py"],@"pause"];task.standardOutput=[NSFileHandle fileHandleWithNullDevice];task.standardError=[NSFileHandle fileHandleWithNullDevice];[task launchAndReturnError:NULL];
+    }
+}
+@end
+int main(int argc,const char **argv){@autoreleasepool{signal(SIGPIPE,SIG_IGN);rootPath=[NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/WorkspaceVM/isolated-vm"];WorkspaceApplication *app=WorkspaceApplication.sharedApplication;[app setActivationPolicy:NSApplicationActivationPolicyRegular];ConsoleHost *delegate=[ConsoleHost new];delegate.headless=argc>1&&strcmp(argv[1],"--headless")==0;app.delegate=delegate;[app run];}return 0;}

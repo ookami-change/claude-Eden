@@ -1,0 +1,27 @@
+{
+  "ProxySettings": {
+    "ProxyMode": "fixed_servers",
+    "ProxyServer": "http://127.0.0.1:18791",
+    "ProxyBypassList": "localhost;127.0.0.1;[::1]"
+  },
+  "DnsOverHttpsMode": "off",
+  "QuicAllowed": false,
+  "WebRtcIPHandling": "disable_non_proxied_udp",
+  "NetworkPredictionOptions": 2,
+  "DefaultGeolocationSetting": 2,
+  "BrowserSignin": 0,
+  "SyncDisabled": true,
+  "MetricsReportingEnabled": false,
+  "UrlKeyedAnonymizedDataCollectionEnabled": false,
+  "SpellCheckServiceEnabled": false,
+  "BackgroundModeEnabled": false,
+  "PasswordManagerEnabled": false,
+  "SafeBrowsingProtectionLevel": 1,
+  "RestoreOnStartup": 4,
+  "RestoreOnStartupURLs": [
+    "file:///home/browser/browser-check.html"
+  ],
+  "HomepageLocation": "file:///home/browser/browser-check.html",
+  "HomepageIsNewTabPage": false,
+  "ShowHomeButton": true
+}

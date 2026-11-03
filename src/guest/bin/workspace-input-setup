@@ -1,0 +1,39 @@
+#!/usr/bin/python3
+"""Configure Num Lock for the Workspace X11 desktop; never generate key events."""
+import ctypes
+import ctypes.util
+import json
+import os
+import sys
+
+class State(ctypes.Structure):
+    _fields_=[('group',ctypes.c_ubyte),('locked_group',ctypes.c_ubyte),('base_group',ctypes.c_ushort),('latched_group',ctypes.c_ushort),('mods',ctypes.c_ubyte),('base_mods',ctypes.c_ubyte),('latched_mods',ctypes.c_ubyte),('locked_mods',ctypes.c_ubyte),('compat_state',ctypes.c_ubyte),('grab_mods',ctypes.c_ubyte),('compat_grab_mods',ctypes.c_ubyte),('lookup_mods',ctypes.c_ubyte),('compat_lookup_mods',ctypes.c_ubyte),('ptr_buttons',ctypes.c_ushort)]
+
+def configure(enable=True):
+    os.environ.setdefault('DISPLAY',':0')
+    os.environ.setdefault('XAUTHORITY','/home/browser/.Xauthority')
+    x=ctypes.CDLL(ctypes.util.find_library('X11'))
+    x.XOpenDisplay.restype=ctypes.c_void_p
+    x.XOpenDisplay.argtypes=[ctypes.c_char_p]
+    d=x.XOpenDisplay(None)
+    if not d: raise RuntimeError('Workspace display is unavailable')
+    try:
+        x.XkbKeysymToModifiers.argtypes=[ctypes.c_void_p,ctypes.c_ulong]
+        x.XkbKeysymToModifiers.restype=ctypes.c_uint
+        mask=x.XkbKeysymToModifiers(d,0xff7f)
+        if not mask: raise RuntimeError('Num Lock modifier is unavailable')
+        if enable:
+            x.XkbLockModifiers.argtypes=[ctypes.c_void_p,ctypes.c_uint,ctypes.c_uint,ctypes.c_uint]
+            if not x.XkbLockModifiers(d,256,mask,mask): raise RuntimeError('Could not enable Num Lock')
+            x.XSync.argtypes=[ctypes.c_void_p,ctypes.c_int];x.XSync(d,0)
+        x.XkbGetState.argtypes=[ctypes.c_void_p,ctypes.c_uint,ctypes.POINTER(State)]
+        state=State()
+        if x.XkbGetState(d,256,ctypes.byref(state))!=0: raise RuntimeError('Could not read keyboard state')
+        return {'numlock_enabled':bool(state.locked_mods&mask),'modifier_mask':mask}
+    finally:
+        x.XCloseDisplay.argtypes=[ctypes.c_void_p];x.XCloseDisplay(d)
+
+if __name__=='__main__':
+    result=configure(enable='--status' not in sys.argv)
+    print(json.dumps(result))
+    if '--status' not in sys.argv and not result['numlock_enabled']: raise SystemExit(1)

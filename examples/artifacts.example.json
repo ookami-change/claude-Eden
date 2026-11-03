@@ -1,0 +1,18 @@
+{
+  "rootfs": {
+    "path": "/absolute/path/to/ubuntu-arm64-root.tar.xz",
+    "sha256": "REPLACE_WITH_VENDOR_VERIFIED_SHA256"
+  },
+  "kernel": {
+    "path": "/absolute/path/to/ubuntu-arm64-vmlinuz-generic",
+    "sha256": "REPLACE_WITH_VENDOR_VERIFIED_SHA256"
+  },
+  "initrd": {
+    "path": "/absolute/path/to/ubuntu-arm64-initrd-generic",
+    "sha256": "REPLACE_WITH_VENDOR_VERIFIED_SHA256"
+  },
+  "kernel_modules": {
+    "path": "/absolute/path/to/linux-modules-MATCHING-KERNEL-arm64.deb",
+    "sha256": "REPLACE_WITH_VENDOR_VERIFIED_SHA256"
+  }
+}

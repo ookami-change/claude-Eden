@@ -1,0 +1,25 @@
+[Unit]
+Description=Workspace selected host SSH identities
+After=workspace-proxy.service
+Requires=workspace-proxy.service
+
+[Service]
+Type=simple
+User=browser
+Group=browser
+RuntimeDirectory=workspace-ssh
+RuntimeDirectoryMode=0700
+ExecStart=/usr/bin/python3 /usr/local/lib/workspace-ssh-guest.py
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+RestrictAddressFamilies=AF_UNIX AF_INET
+IPAddressDeny=any
+IPAddressAllow=127.0.0.0/8
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

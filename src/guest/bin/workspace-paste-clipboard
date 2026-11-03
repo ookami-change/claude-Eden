@@ -1,0 +1,48 @@
+#!/usr/bin/python3
+"""User-invoked paste shortcut; do not read, replace, or submit clipboard data."""
+import ctypes
+import ctypes.util
+import json
+import os
+import pwd
+import time
+
+class State(ctypes.Structure):
+    _fields_=[('group',ctypes.c_ubyte),('locked_group',ctypes.c_ubyte),('base_group',ctypes.c_ushort),('latched_group',ctypes.c_ushort),('mods',ctypes.c_ubyte),('base_mods',ctypes.c_ubyte),('latched_mods',ctypes.c_ubyte),('locked_mods',ctypes.c_ubyte),('compat_state',ctypes.c_ubyte),('grab_mods',ctypes.c_ubyte),('compat_grab_mods',ctypes.c_ubyte),('lookup_mods',ctypes.c_ubyte),('compat_lookup_mods',ctypes.c_ubyte),('ptr_buttons',ctypes.c_ushort)]
+
+def paste_key():
+    account=pwd.getpwnam('browser')
+    if os.geteuid()==0:
+        os.initgroups(account.pw_name,account.pw_gid);os.setgid(account.pw_gid);os.setuid(account.pw_uid)
+    os.environ.update(HOME=account.pw_dir,USER='browser',LOGNAME='browser',DISPLAY=':0',XAUTHORITY=account.pw_dir+'/.Xauthority')
+    x=ctypes.CDLL(ctypes.util.find_library('X11'));xt=ctypes.CDLL(ctypes.util.find_library('Xtst'))
+    x.XOpenDisplay.argtypes=[ctypes.c_char_p];x.XOpenDisplay.restype=ctypes.c_void_p
+    display=x.XOpenDisplay(None)
+    if not display:raise RuntimeError('Workspace display is unavailable')
+    try:
+        x.XkbGetState.argtypes=[ctypes.c_void_p,ctypes.c_uint,ctypes.POINTER(State)]
+        for _ in range(40):
+            state=State()
+            if x.XkbGetState(display,256,ctypes.byref(state))!=0:raise RuntimeError('Keyboard state is unavailable')
+            if not state.base_mods and not state.latched_mods:break
+            time.sleep(.05)
+        else:return {'paste_key_sent':False,'held_modifiers':True}
+        x.XKeysymToKeycode.argtypes=[ctypes.c_void_p,ctypes.c_ulong];x.XKeysymToKeycode.restype=ctypes.c_ubyte
+        control=x.XKeysymToKeycode(display,0xffe3);v=x.XKeysymToKeycode(display,ord('v'))
+        if not control or not v:raise RuntimeError('Paste key mapping is unavailable')
+        xt.XTestFakeKeyEvent.argtypes=[ctypes.c_void_p,ctypes.c_uint,ctypes.c_int,ctypes.c_ulong]
+        x.XFlush.argtypes=[ctypes.c_void_p]
+        try:
+            for key,down in [(control,1),(v,1),(v,0),(control,0)]:
+                if not xt.XTestFakeKeyEvent(display,key,down,0):raise RuntimeError('Paste shortcut failed')
+            x.XFlush(display)
+        finally:
+            xt.XTestFakeKeyEvent(display,v,0,0);xt.XTestFakeKeyEvent(display,control,0,0);x.XFlush(display)
+        return {'paste_key_sent':True}
+    finally:
+        x.XCloseDisplay.argtypes=[ctypes.c_void_p];x.XCloseDisplay(display)
+
+if __name__=='__main__':
+    try:print(json.dumps(paste_key()))
+    except Exception:
+        print(json.dumps({'error':'Workspace paste shortcut failed; no content was submitted.'}));raise SystemExit(1)

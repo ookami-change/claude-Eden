@@ -1,0 +1,251 @@
+#!/usr/bin/python3
+"""Input requested by the native Workspace window; never access a clipboard."""
+import base64
+import ctypes as C
+import ctypes.util
+import fcntl
+import json
+import os
+import pathlib
+import pwd
+import sys
+import time
+
+class KeyboardState(C.Structure):
+    _fields_=[('group',C.c_ubyte),('locked_group',C.c_ubyte),
+              ('base_group',C.c_ushort),('latched_group',C.c_ushort),
+              ('mods',C.c_ubyte),('base_mods',C.c_ubyte),
+              ('latched_mods',C.c_ubyte),('locked_mods',C.c_ubyte),
+              ('compat_state',C.c_ubyte),('grab_mods',C.c_ubyte),
+              ('compat_grab_mods',C.c_ubyte),('lookup_mods',C.c_ubyte),
+              ('compat_lookup_mods',C.c_ubyte),('ptr_buttons',C.c_ushort)]
+
+class ClassHint(C.Structure):
+    _fields_=[('name',C.c_void_p),('klass',C.c_void_p)]
+
+def decode_text(encoded):
+    if len(encoded)>21848:
+        raise ValueError('Input too large')
+    raw=base64.b64decode(encoded,validate=True)
+    if not raw or len(raw)>16384:
+        raise ValueError('Invalid input size')
+    text=raw.decode('utf-8',errors='strict')
+    if len(text)>256 or any(ord(c)<32 or 127<=ord(c)<160 for c in text):
+        raise ValueError('Only committed printable input is accepted')
+    return text
+
+def browser_identity():
+    user=pwd.getpwnam('browser')
+    if os.geteuid()==0:
+        os.initgroups(user.pw_name,user.pw_gid)
+        os.setgid(user.pw_gid)
+        os.setuid(user.pw_uid)
+    if os.geteuid()!=user.pw_uid:
+        raise RuntimeError('Wrong input session')
+    os.environ.update(HOME=user.pw_dir,USER='browser',LOGNAME='browser',
+                      DISPLAY=':0',XAUTHORITY=user.pw_dir+'/.Xauthority')
+
+class Input:
+    def __init__(self):
+        self.x=C.CDLL(ctypes.util.find_library('X11'))
+        self.xt=C.CDLL(ctypes.util.find_library('Xtst'))
+        signatures={
+          'XOpenDisplay':([C.c_char_p],C.c_void_p),
+          'XCloseDisplay':([C.c_void_p],C.c_int),
+          'XSync':([C.c_void_p,C.c_int],C.c_int),
+          'XFlush':([C.c_void_p],C.c_int),
+          'XFree':([C.c_void_p],C.c_int),
+          'XGetInputFocus':([C.c_void_p,C.POINTER(C.c_ulong),C.POINTER(C.c_int)],C.c_int),
+          'XQueryTree':([C.c_void_p,C.c_ulong,C.POINTER(C.c_ulong),C.POINTER(C.c_ulong),C.POINTER(C.POINTER(C.c_ulong)),C.POINTER(C.c_uint)],C.c_int),
+          'XGetClassHint':([C.c_void_p,C.c_ulong,C.POINTER(ClassHint)],C.c_int),
+          'XKeysymToKeycode':([C.c_void_p,C.c_ulong],C.c_ubyte),
+          'XDisplayKeycodes':([C.c_void_p,C.POINTER(C.c_int),C.POINTER(C.c_int)],C.c_int),
+          'XGetKeyboardMapping':([C.c_void_p,C.c_ubyte,C.c_int,C.POINTER(C.c_int)],C.POINTER(C.c_ulong)),
+          'XChangeKeyboardMapping':([C.c_void_p,C.c_int,C.c_int,C.POINTER(C.c_ulong),C.c_int],C.c_int),
+          'XkbGetState':([C.c_void_p,C.c_uint,C.POINTER(KeyboardState)],C.c_int)
+        }
+        for name,(args,result) in signatures.items():
+            f=getattr(self.x,name);f.argtypes=args;f.restype=result
+        self.xt.XTestFakeKeyEvent.argtypes=[C.c_void_p,C.c_uint,C.c_int,C.c_ulong]
+        self.xt.XTestFakeKeyEvent.restype=C.c_int
+        self.display=self.x.XOpenDisplay(None)
+        if not self.display:
+            raise RuntimeError('Workspace display unavailable')
+
+    def close(self):
+        self.x.XCloseDisplay(self.display)
+
+    def focus(self):
+        window=C.c_ulong();revert=C.c_int()
+        self.x.XGetInputFocus(self.display,C.byref(window),C.byref(revert))
+        return window.value
+
+    def focused_class(self):
+        window=self.focus()
+        for _ in range(16):
+            if window<=1:
+                break
+            hint=ClassHint()
+            if self.x.XGetClassHint(self.display,window,C.byref(hint)):
+                try:
+                    return C.string_at(hint.klass).decode('utf-8','replace') if hint.klass else ''
+                finally:
+                    if hint.name:self.x.XFree(hint.name)
+                    if hint.klass:self.x.XFree(hint.klass)
+            root=C.c_ulong();parent=C.c_ulong();children=C.POINTER(C.c_ulong)();count=C.c_uint()
+            ok=self.x.XQueryTree(self.display,window,C.byref(root),C.byref(parent),C.byref(children),C.byref(count))
+            if children:self.x.XFree(children)
+            if not ok or parent.value==window:
+                break
+            window=parent.value
+        return ''
+
+    def wait_modifiers(self,allowed_base=0):
+        for _ in range(40):
+            state=KeyboardState()
+            if self.x.XkbGetState(self.display,256,C.byref(state))!=0:
+                raise RuntimeError('Keyboard state unavailable')
+            # Num/Caps lock are allowed; held or latched modifiers are not.
+            if not (state.base_mods & ~allowed_base) and not state.latched_mods:
+                return state.base_mods
+            time.sleep(.025)
+        raise RuntimeError('Release modifiers before input')
+
+    def key(self,key,down):
+        if not key or not self.xt.XTestFakeKeyEvent(self.display,key,down,0):
+            raise RuntimeError('Input event failed')
+
+    def shortcut(self,action):
+        self.wait_modifiers()
+        if self.focus()<=1:
+            raise RuntimeError('No focused application')
+        terminal=self.focused_class().lower() in ['xterm','uxterm','xfce4-terminal','gnome-terminal','gnome-terminal-server']
+        symbols=[0xffe3]+([0xffe1] if terminal else [])+[ord('c' if action=='copy' else 'v')]
+        keys=[self.x.XKeysymToKeycode(self.display,k) for k in symbols]
+        if not all(keys):
+            raise RuntimeError('Shortcut mapping unavailable')
+        try:
+            for key in keys:self.key(key,1)
+            for key in reversed(keys):self.key(key,0)
+            self.x.XSync(self.display,False)
+        finally:
+            for key in reversed(keys):
+                if key:self.xt.XTestFakeKeyEvent(self.display,key,0,0)
+            self.x.XFlush(self.display)
+        return {'shortcut_sent':True,'terminal_shortcut':terminal}
+
+    def control_shortcut(self,key,shifted=False):
+        if not isinstance(key,str) or len(key)!=1 or key not in 'abcdefghijklmnopqrstuvwxyz0123456789=-[]' or type(shifted) is not bool:
+            raise ValueError('Unsupported control shortcut')
+        # A physical Shift can already be held in the guest. Preserve it rather
+        # than waiting for release or releasing a key this helper did not press.
+        held=self.wait_modifiers(allowed_base=1 if shifted else 0)
+        if self.focus()<=1:
+            raise RuntimeError('No focused application')
+        symbols=[0xffe3]+([0xffe1] if shifted and not (held&1) else [])+[ord(key)]
+        keys=[self.x.XKeysymToKeycode(self.display,s) for s in symbols]
+        if not all(keys):raise RuntimeError('Shortcut mapping unavailable')
+        try:
+            for code in keys:self.key(code,1)
+            for code in reversed(keys):self.key(code,0)
+            self.x.XSync(self.display,False)
+        finally:
+            for code in reversed(keys):
+                if code:self.xt.XTestFakeKeyEvent(self.display,code,0,0)
+            self.x.XFlush(self.display)
+        return {'shortcut_sent':True,'control_shortcut':key,'shifted':shifted}
+
+    def spare_keys(self):
+        low=C.c_int();high=C.c_int();per=C.c_int()
+        self.x.XDisplayKeycodes(self.display,C.byref(low),C.byref(high))
+        mapping=self.x.XGetKeyboardMapping(self.display,low.value,high.value-low.value+1,C.byref(per))
+        if not mapping:
+            raise RuntimeError('Keyboard mapping unavailable')
+        try:
+            spare=[]
+            for code in range(high.value,max(low.value,199),-1):
+                row=tuple(mapping[(code-low.value)*per.value+i] for i in range(per.value))
+                if not any(row):spare.append((code,row))
+            return per.value,spare
+        finally:
+            self.x.XFree(mapping)
+
+    def commit(self,text):
+        self.wait_modifiers()
+        target=self.focus()
+        if target<=1:
+            raise RuntimeError('No focused application')
+        per,spare=self.spare_keys()
+        if len(spare)<4:
+            raise RuntimeError('No unused Unicode key slots')
+        position=0
+        while position<len(text):
+            chars=list(dict.fromkeys(text[position:position+len(spare)]))
+            assigned={ch:spare[i] for i,ch in enumerate(chars)}
+            changed=[]
+            try:
+                for ch,(code,row) in assigned.items():
+                    sym=ord(ch) if ord(ch)<=255 else 0x01000000|ord(ch)
+                    values=(C.c_ulong*per)(*([sym]*per))
+                    self.x.XChangeKeyboardMapping(self.display,code,per,values,1)
+                    changed.append((code,row))
+                self.x.XSync(self.display,False)
+                time.sleep(.02)
+                count=min(len(spare),len(text)-position)
+                for ch in text[position:position+count]:
+                    if self.focus()!=target:
+                        raise RuntimeError('Input focus changed')
+                    code=assigned[ch][0]
+                    try:self.key(code,1);self.key(code,0)
+                    finally:self.xt.XTestFakeKeyEvent(self.display,code,0,0)
+                    self.x.XFlush(self.display)
+                    time.sleep(.006)
+                # Give the application's X client time to consume MappingNotify
+                # before restoring the original, otherwise the glyph can be lost.
+                time.sleep(.08)
+                position+=count
+            finally:
+                for code,row in changed:
+                    self.x.XChangeKeyboardMapping(self.display,code,per,(C.c_ulong*per)(*row),1)
+                self.x.XSync(self.display,False)
+        return {'text_committed':True,'characters':len(text),'clipboard_modified':False}
+
+def main():
+    action=sys.argv[1] if len(sys.argv)>1 else ''
+    if action not in ['copy','paste','text','--status']:
+        raise ValueError('Unsupported input action')
+    text=decode_text(sys.argv[2]) if action=='text' and len(sys.argv)==3 else None
+    if action=='text' and text is None:
+        raise ValueError('Missing input')
+    browser_identity()
+    directory=pathlib.Path('/run/user/1000')
+    with (directory/'workspace-input.lock').open('a') as lock:
+        os.fchmod(lock.fileno(),0o600)
+        fcntl.flock(lock,fcntl.LOCK_EX)
+        session=Input()
+        try:
+            if action=='--status':
+                _,spare=session.spare_keys()
+                result={'input_ready':True,'unused_unicode_slots':len(spare),'clipboard_access':False}
+            elif action=='text':result=session.commit(text)
+            else:result=session.shortcut(action)
+        finally:session.close()
+    # Keep only action metadata in volatile storage for local troubleshooting.
+    # Never record committed text or clipboard contents.
+    try:
+        target=directory/'workspace-input-last.json'
+        temporary=directory/('workspace-input-last.'+str(os.getpid())+'.tmp')
+        fd=os.open(temporary,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+        with os.fdopen(fd,'w') as stream:
+            json.dump({'action':action,'time':time.time(),'result':result},stream)
+        os.replace(temporary,target)
+    except OSError:
+        pass
+    print(json.dumps(result))
+
+if __name__=='__main__':
+    try:main()
+    except Exception:
+        # Neither committed text nor clipboard contents belong in logs.
+        print(json.dumps({'error':'Workspace input failed; no clipboard data was read.'}))
+        raise SystemExit(1)

@@ -1,0 +1,21 @@
+[Unit]
+Description=Workspace text and image clipboard session agent
+After=lightdm.service spice-vdagentd.socket
+Requires=spice-vdagentd.socket
+ConditionPathExists=/dev/virtio-ports/com.redhat.spice.0
+
+[Service]
+User=browser
+Group=browser
+Environment=HOME=/home/browser DISPLAY=:0 XAUTHORITY=/home/browser/.Xauthority
+ExecStart=/usr/bin/spice-vdagent -x -o 0 -f /var/empty/workspace-clipboard
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+RestrictAddressFamilies=AF_UNIX
+UMask=0077
+
+[Install]
+WantedBy=graphical.target
