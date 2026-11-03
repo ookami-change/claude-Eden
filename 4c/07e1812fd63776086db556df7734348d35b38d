@@ -1,0 +1,19 @@
+README.md
+  s_57b28719d71412::t_3b26b888fe6dae 3,5-9,13,15,17-30
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "4c07e1812fd63776086db556df7734348d35b38d",
+  "prompts": {},
+  "sessions": {
+    "s_57b28719d71412": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a153b9-f603-7121-af43-ee2720ba3a28",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "Workspace Contributors <16995499+ookami-change@users.noreply.github.com>"
+    }
+  }
+}
