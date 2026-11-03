@@ -1,24 +1,33 @@
 # Workspace Isolated VM
 
-Apple Silicon Mac 上的独立 Linux 工作环境参考实现：虚拟机不配置普通网卡，通过固定的虚拟套接字、专用代理和短期联网授权访问外网。可以单独暂停 Workspace，宿主机继续使用原来的网络。
+**Claude 防泄露安全屋：固定出口、断线保护，兼顾 Mac 日常操作习惯。**
 
-This is a source-only reference for a no-NIC Linux workspace on Apple Silicon macOS, with a dedicated pinned egress, a fail-closed network lease, native input integration and optional selected-key SSH signing.
+面向 Claude 网页、Desktop、Claude Code CLI 与 Chrome 扩展的 Apple Silicon Mac 隔离工作环境。把这些入口放进同一台 Linux 虚拟机，通过专用节点统一出口，降低代理失效、应用绕过代理等情况造成的意外 IP 泄露风险。
+
+从虚拟机网络配置开始限制联网路径：不配置普通网卡，外网只能经过专用通道，没有直连回退。保留 Mac 中文输入、常用 ⌘ 快捷键与触控板操作；可按需开启文本/图片剪贴板和 SSH 签名通道，私钥始终留在宿主机。
+
+A source-only isolated workspace for Claude on Apple Silicon macOS: a no-NIC Linux VM with dedicated pinned egress, a fail-closed network lease, a pause switch, native Mac input, optional text/image clipboard sharing and selected-key SSH signing without copying private keys into the VM.
 
 > **发布范围**：通用源码、配置模板、构建工具和验收方法。不是预装账号的镜像，也不是“免封号”或匿名保证。首次从零安装仍需在目标 Mac 上完成运行验收；源码测试通过不等于你的节点、系统版本、账号及扩展已经通过验收。
 
-## 能力与边界
+## 项目特点
 
-| 部分 | 实现 |
+| 特点 | 作用与实现 |
 | --- | --- |
-| 虚拟机 | Apple Virtualization.framework；ARM64 Linux；4 CPU / 6 GiB / 32 GiB 稀疏磁盘；无网卡、无共享目录 |
-| 外部网络 | Guest loopback → 固定 Virtio socket → 宿主机 IPv4 网关 → 独立 Mihomo Hysteria2 单节点 |
-| 出口检测 | HTTP、SOCKS 和两个国家查询来源必须一致；示例目标为 SG，可自行配置 |
-| 失效处理 | 节点失败、暂停、进程退出或租约过期时停止专用联网；没有 DIRECT 回退 |
-| DNS / UDP / IPv6 | DNS 经通道内 TLS DoH；只转发公开 IPv4 TCP；拒绝 UDP associate、IPv6 目标及私网目标 |
-| 输入 | Mac 输入法提交、常用 ⌘ 快捷键映射、触控板/鼠标区分、可调滚轮倍率 |
-| 剪贴板 | 可选双向文字/图片共享；公开版默认关闭，可以从菜单开启 |
-| SSH | 可选、默认关闭；只共享明确选择的 Ed25519 公钥和签名能力；私钥留在 Mac |
-| 验收 | 网络技术验收、物理输入验收、应用账号验收分别记录；安装成功不冒充登录成功 |
+| 多个入口，统一出口 | 在虚拟机中使用网页、Desktop、CLI 和 Chrome 扩展，经独立 Mihomo Hysteria2 单节点联网；示例目标为 SG，可自行配置 |
+| 无网卡隔离 | Apple Virtualization.framework 运行 ARM64 Linux；无普通网卡、无共享目录；绕过代理的应用无法获得备用直连路径 |
+| 固定节点与出口核验 | 绑定节点地址和证书指纹；HTTP、SOCKS 出口 IP 必须一致，两个国家查询来源均须符合目标地区，检测通过才续租联网授权 |
+| 断线保护 | 节点失败时连接失败，不切换其他节点或 DIRECT；专用通道退出、暂停或租约过期时停止转发；监测进程停止后最多保留至当前租约截止 |
+| 一键暂停 | 单独暂停 Workspace 外网，保留虚拟机窗口和本地输入通道；不改宿主机日常分流规则 |
+| DNS / UDP / IPv6 收口 | DNS 经通道内 TLS DoH；只转发公开 IPv4 TCP；拒绝 UDP associate、IPv6 目标及私网目标 |
+| 保留 Mac 输入习惯 | 宿主机中文输入法提交、常用 ⌘ 快捷键映射、触控板/鼠标区分、可调滚轮倍率 |
+| 文本与图片剪贴板 | 可选双向自动共享，方便从 Mac 复制文字或图片到虚拟机；公开版默认关闭，可以从菜单开启 |
+| SSH 私钥留在宿主机 | 可选、默认关闭；只允许列出明确选择的 Ed25519 公钥并请求签名，虚拟机不接收私钥 |
+| 源码与分项验收 | 提供通用源码、配置模板、构建和搭建工具；网络、真实输入设备及应用账号分别验收 |
+
+SSH 集成转发的是**签名请求与结果**，用于 SSH 身份认证；它不提供私钥导出或通用加密接口。开启后，虚拟机可以用所选密钥的身份认证，因此应只选择确实需要授权的密钥。
+
+虚拟机默认配置为 4 CPU / 6 GiB 内存 / 32 GiB 稀疏磁盘。以上出口保护覆盖虚拟机内的应用；宿主机上另行运行的客户端不在此范围内。
 
 宿主机上的 Clash、Mos、DNS、PF、Little Snitch 和日常应用不由这些脚本配置。若宿主机已有 TUN/VPN 接管流量，它仍可能影响专用节点的底层连通性。详细边界见 [安全说明](SECURITY.md)。
 
