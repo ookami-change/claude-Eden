@@ -1,0 +1,150 @@
+tests/test_boundaries.py
+  s_57b28719d71412::t_e8d60d1154d168 1-212
+tools/image_lib.py
+  s_57b28719d71412::t_e8d60d1154d168 1-175,177,179
+  s_57b28719d71412::t_7ce29e184c508d 176,178
+.github/workflows/checks.yml
+  s_57b28719d71412::t_e8d60d1154d168 1-28
+tools/prepare_image.py
+  s_57b28719d71412::t_e8d60d1154d168 1-130
+.gitattributes
+  s_57b28719d71412::t_e2130ed426b538 1-5
+.gitignore
+  s_57b28719d71412::t_151ea5b80d26fe 1-31
+LICENSE
+  s_57b28719d71412::t_e837a533ce6dfc 1-21
+NOTICE
+  s_57b28719d71412::t_54db400667d613 1-9
+README.md
+  s_57b28719d71412::t_567116f3c8c325 1-65
+SECURITY.md
+  s_57b28719d71412::t_f9b95dd63f7896 1-31
+docs/applications.md
+  s_57b28719d71412::t_0f277a4370a47a 1-51
+docs/architecture.md
+  s_57b28719d71412::t_fbc6c64527e075 1-44
+docs/operations.md
+  s_57b28719d71412::t_dc078ae30db5c2 1-69
+docs/publication.md
+  s_57b28719d71412::t_adac4af0a482d7 1-36
+docs/setup.md
+  s_57b28719d71412::t_4ff9efcdde3805 1-98
+docs/validation.md
+  s_57b28719d71412::t_1d6eadce5dd84c 1-49
+examples/artifacts.example.json
+  s_57b28719d71412::t_687b80e1d7adf9 1-18
+examples/node.example.json
+  s_57b28719d71412::t_7743d1896f94a6 1-8
+src/guest/bin/workspace-browser
+  s_57b28719d71412::t_7fcc6510366d10 1-10
+src/guest/bin/workspace-clipboard-text
+  s_57b28719d71412::t_544ce9e11f9cdc 1-71
+src/guest/bin/workspace-code
+  s_57b28719d71412::t_72efe044195e55 1-10
+src/guest/bin/workspace-desktop
+  s_57b28719d71412::t_174b6d1fad5fd3 1-10
+src/guest/bin/workspace-input-bridge
+  s_57b28719d71412::t_89f325c6db50bf 1-251
+src/guest/bin/workspace-input-setup
+  s_57b28719d71412::t_90711ab1ad4ece 1-39
+src/guest/bin/workspace-paste-clipboard
+  s_57b28719d71412::t_0fc6be1b5db3be 1-48
+src/guest/bin/workspace-ssh-connect
+  s_57b28719d71412::t_24f7d8a99a57d6 1-37
+src/guest/install-applications.py
+  s_57b28719d71412::t_655d46be5ab0b2 1-51
+src/guest/installer-init.sh
+  s_57b28719d71412::t_d7d32c1551098e 1-45
+src/guest/pages/browser-check.html
+  s_57b28719d71412::t_2eee22ef488cb2 1-8
+src/guest/pages/input-check.html
+  s_57b28719d71412::t_199c0f36a3b2aa 1
+src/guest/policies/chrome.json
+  s_57b28719d71412::t_71bfa0a602e2cb 1-27
+src/guest/setup.sh
+  s_57b28719d71412::t_6067be8920a0e1 1-107
+src/guest/systemd/workspace-clipboard-agent.service
+  s_57b28719d71412::t_18bd34029b1983 1-21
+src/guest/systemd/workspace-input-channel.service
+  s_57b28719d71412::t_cddbcccd25bcd0 1-25
+src/guest/systemd/workspace-spice-daemon.conf
+  s_57b28719d71412::t_be13aff69a73f0 1-4
+src/guest/systemd/workspace-spice-socket.conf
+  s_57b28719d71412::t_026cdc6075be3e 1-4
+src/guest/systemd/workspace-ssh-agent.service
+  s_57b28719d71412::t_054000ba0fa76b 1-25
+src/guest/workspace-console-maintenance.py
+  s_57b28719d71412::t_fa054517d9064f 1-60
+src/guest/workspace-guest-check.py
+  s_57b28719d71412::t_31ec4248ac95ed 1-81
+src/guest/workspace-input-channel.py
+  s_57b28719d71412::t_e1034120705f73 1-169
+src/guest/workspace-socket-proxy.py
+  s_57b28719d71412::t_54e99c366f0e1a 1-42
+src/guest/workspace-ssh-guest.py
+  s_57b28719d71412::t_cfe332c54db38c 1-46
+src/host/controller.py
+  s_6d617f50d56f96::t_32feada543b6a1 1-239
+src/host/vm-guard.py
+  s_57b28719d71412::t_a421f30d832dd0 1-60
+src/host/vm-ipv4-proxy.py
+  s_57b28719d71412::t_dd1bb8985d012d 1-227
+src/host/vm-manager.py
+  s_6d617f50d56f96::t_4c039fd55545b9 1-182
+src/host/vmctl.py
+  s_57b28719d71412::t_6755afeb94a51c 1-35
+src/host/workspace-ssh-agent.py
+  s_57b28719d71412::t_3df9005b705a2f 1-126
+src/host/workspace-ssh-filter.py
+  s_57b28719d71412::t_791d6e978627e1 1-95
+src/macos/entitlements.plist
+  s_57b28719d71412::t_2c2f2b803ab683 1-8
+src/macos/main.m
+  s_57b28719d71412::t_27ba411551675d 1-472
+src/macos/workspace-input.h
+  s_57b28719d71412::t_4c49948dce149f 1-229
+tests/native-input.m
+  s_57b28719d71412::t_60c63cfdb3475f 1-28
+tools/build_app.py
+  s_57b28719d71412::t_22fcd1dba7638b 1-37
+tools/build_seed.py
+  s_57b28719d71412::t_4769ac419f3818 1-84
+tools/check_publication.py
+  s_57b28719d71412::t_f2d08e47b49694 1-58
+tools/check_runtime.py
+  s_57b28719d71412::t_36012c9fcd0d26 1-93
+tools/configure_node.py
+  s_6d617f50d56f96::t_97d7d320bc43d1 1-49
+tools/configure_ssh.py
+  s_57b28719d71412::t_d7822875260b7f 1-76
+tools/guest.py
+  s_57b28719d71412::t_2da31d93292126 1-44
+tools/install_host.py
+  s_57b28719d71412::t_335063cd8dd047 1-74
+tools/record_acceptance.py
+  s_57b28719d71412::t_be43bf8b14b953 1-45
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "6c819e4b4c5333dfa7cbfc68cce2e7d660e0f51a",
+  "prompts": {},
+  "sessions": {
+    "s_57b28719d71412": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a153b9-f603-7121-af43-ee2720ba3a28",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "Workspace Contributors <16995499+ookami-change@users.noreply.github.com>"
+    },
+    "s_6d617f50d56f96": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a17c65-5fe7-7713-9645-70e07a11ec7a",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "Workspace Contributors <16995499+ookami-change@users.noreply.github.com>"
+    }
+  }
+}
