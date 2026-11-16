@@ -58,7 +58,10 @@ static NSString *WorkspaceControlShortcutKey(NSEvent *event) {
 @property BOOL capturesSystemKeys;
 @property double wheelMultiplier;
 @property BOOL correctTrackpadDirection;
-@property(copy) void (^commitTextHandler)(NSString*);
+@property(copy) void (^commitTextHandler)(NSString *text, void (^done)(BOOL committed));
+@property(copy) void (^caretMoveHandler)(NSInteger move, void (^done)(void));
+@property BOOL textCommitInFlight;
+@property NSInteger pendingCaretMove;
 @property(copy) void (^copyHandler)(void);
 @property(copy) void (^pasteHandler)(void);
 @property(copy) void (^controlShortcutHandler)(NSString*,BOOL);
@@ -191,6 +194,16 @@ static NSString *WorkspaceControlShortcutKey(NSEvent *event) {
     if([self.consumedKeys containsIndex:event.keyCode]){[self.consumedKeys removeIndex:event.keyCode];return;}
     [self forwardKeyboardEvent:event];
 }
+- (void)applyPendingCaretMove {
+    NSInteger move=self.pendingCaretMove;self.pendingCaretMove=0;if(!move)return;
+    if(self.caretMoveHandler){self.caretMoveHandler(move,^{});return;}
+    unsigned short keyCode=move<0?123:124;NSInteger times=move<0?-move:move;
+    for(NSInteger i=0;i<times;i++){
+        NSEvent *down=[NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:self.window.windowNumber context:nil characters:@"\uF702" charactersIgnoringModifiers:@"\uF702" isARepeat:NO keyCode:keyCode];
+        NSEvent *up=[NSEvent keyEventWithType:NSEventTypeKeyUp location:NSZeroPoint modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:self.window.windowNumber context:nil characters:@"\uF702" charactersIgnoringModifiers:@"\uF702" isARepeat:NO keyCode:keyCode];
+        [self forwardKeyboardEvent:down];[self forwardKeyboardEvent:up];
+    }
+}
 - (void)insertText:(id)value replacementRange:(NSRange)range {
     NSString *text=[value isKindOfClass:NSAttributedString.class]?[value string]:value;
     if(![text isKindOfClass:NSString.class]||!text.length)return;
@@ -198,12 +211,38 @@ static NSString *WorkspaceControlShortcutKey(NSEvent *event) {
     // Plain ABC typing remains on the original low-latency hardware path.
     if(!composing&&self.interpretingEvent&&[text isEqual:self.interpretingEvent.characters]&&
        [text canBeConvertedToEncoding:NSASCIIStringEncoding]){[self forwardInterpretingEvent];return;}
-    if(self.commitTextHandler)self.commitTextHandler(text);
+    if(!self.commitTextHandler)return;
+    self.textCommitInFlight=YES;
+    __weak WorkspaceMachineView *weakSelf=self;
+    self.commitTextHandler(text,^(BOOL committed){
+        WorkspaceMachineView *view=weakSelf;if(!view)return;
+        view.textCommitInFlight=NO;
+        if(committed)[view applyPendingCaretMove];
+        else view.pendingCaretMove=0;
+    });
 }
-- (void)doCommandBySelector:(SEL)selector {[self forwardInterpretingEvent];}
+- (void)doCommandBySelector:(SEL)selector {
+    // Punctuation keys are sometimes delivered as deleteBackward when the
+    // client reports a document caret. Only a real delete key may reach the guest.
+    if(selector==@selector(deleteBackward:)||selector==@selector(deleteForward:)){
+        unsigned short code=self.interpretingEvent.keyCode;
+        if(code!=51&&code!=117)return;
+    }
+    // Sogou moves the caret after inserting a quote pair. That arrow arrives
+    // before the asynchronous text commit, so it would land in front of the
+    // previous character. Hold it until the text is in the guest.
+    if(selector==@selector(moveLeft:)||selector==@selector(moveRight:)){
+        if(self.textCommitInFlight){self.pendingCaretMove+=selector==@selector(moveLeft:)?-1:1;return;}
+    }
+    [self forwardInterpretingEvent];
+}
 - (BOOL)hasMarkedText {return self.composition.length>0;}
 - (NSRange)markedRange {return self.hasMarkedText?NSMakeRange(0,self.composition.length):NSMakeRange(NSNotFound,0);}
-- (NSRange)selectedRange {return self.hasMarkedText?self.compositionSelection:NSMakeRange(0,0);}
+- (NSRange)selectedRange {
+    // {0,0} is a real caret. Input methods then replace the previous
+    // character when committing brackets and quotes.
+    return self.hasMarkedText?self.compositionSelection:NSMakeRange(NSNotFound,0);
+}
 - (void)setMarkedText:(id)value selectedRange:(NSRange)selected replacementRange:(NSRange)replacement {
     NSAttributedString *text=[value isKindOfClass:NSAttributedString.class]?value:[[NSAttributedString alloc]initWithString:value?:@""];
     [self.composition setAttributedString:text];
@@ -216,11 +255,11 @@ static NSString *WorkspaceControlShortcutKey(NSEvent *event) {
 - (void)unmarkText {[self.composition setAttributedString:[[NSAttributedString alloc]initWithString:@""]];self.compositionSelection=NSMakeRange(0,0);self.compositionLabel.hidden=YES;}
 - (NSArray<NSAttributedStringKey>*)validAttributesForMarkedText {return @[NSUnderlineStyleAttributeName,NSForegroundColorAttributeName,NSBackgroundColorAttributeName];}
 - (NSAttributedString*)attributedSubstringForProposedRange:(NSRange)range actualRange:(NSRangePointer)actual {
-    if(range.location==NSNotFound||range.location>self.composition.length){if(actual)*actual=NSMakeRange(NSNotFound,0);return nil;}
+    if(!self.hasMarkedText||range.location==NSNotFound||range.location>self.composition.length){if(actual)*actual=NSMakeRange(NSNotFound,0);return nil;}
     NSRange limited=NSMakeRange(range.location,MIN(range.length,self.composition.length-range.location));if(actual)*actual=limited;
     return [self.composition attributedSubstringFromRange:limited];
 }
-- (NSUInteger)characterIndexForPoint:(NSPoint)point {return 0;}
+- (NSUInteger)characterIndexForPoint:(NSPoint)point {return NSNotFound;}
 - (NSRect)firstRectForCharacterRange:(NSRange)range actualRange:(NSRangePointer)actual {
     if(actual)*actual=self.markedRange;
     NSRect rect=self.compositionLabel.hidden?NSMakeRect(self.textAnchor.x,self.textAnchor.y-28,1,24):self.compositionLabel.frame;

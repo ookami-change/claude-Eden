@@ -210,9 +210,25 @@ class Input:
                 self.x.XSync(self.display,False)
         return {'text_committed':True,'characters':len(text),'clipboard_modified':False}
 
+    def nudge(self,direction,times):
+        if direction not in ['left','right'] or type(times) is not int or not 1<=times<=8:
+            raise ValueError('Unsupported caret move')
+        self.wait_modifiers()
+        if self.focus()<=1:
+            raise RuntimeError('No focused application')
+        code=self.x.XKeysymToKeycode(self.display,0xff51 if direction=='left' else 0xff53)
+        if not code:
+            raise RuntimeError('Arrow key unavailable')
+        for _ in range(times):
+            try:self.key(code,1);self.key(code,0)
+            finally:self.xt.XTestFakeKeyEvent(self.display,code,0,0)
+            self.x.XFlush(self.display)
+            time.sleep(.012)
+        return {'caret_moved':direction,'steps':times}
+
 def main():
     action=sys.argv[1] if len(sys.argv)>1 else ''
-    if action not in ['copy','paste','text','--status']:
+    if action not in ['copy','paste','text','arrow','--status']:
         raise ValueError('Unsupported input action')
     text=decode_text(sys.argv[2]) if action=='text' and len(sys.argv)==3 else None
     if action=='text' and text is None:
@@ -228,6 +244,8 @@ def main():
                 _,spare=session.spare_keys()
                 result={'input_ready':True,'unused_unicode_slots':len(spare),'clipboard_access':False}
             elif action=='text':result=session.commit(text)
+            elif action=='arrow':
+                result=session.nudge(sys.argv[2],int(sys.argv[3]) if len(sys.argv)>3 else 1)
             else:result=session.shortcut(action)
         finally:session.close()
     # Keep only action metadata in volatile storage for local troubleshooting.

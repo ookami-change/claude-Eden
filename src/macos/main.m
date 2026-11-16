@@ -246,12 +246,22 @@ static void Relay(int a,int b) {
     self.controlShortcutCount++;
     [self sendInputPacket:@{@"op":@"shortcut",@"key":key,@"shifted":@(shifted)}];
 }
-- (void)commitGuestText:(NSString*)text {
-    if(self.vm.state!=VZVirtualMachineStateRunning)return;
+- (void)moveGuestCaret:(NSInteger)move completion:(void (^)(void))completion {
+    if(!move||self.vm.state!=VZVirtualMachineStateRunning){if(completion)completion();return;}
+    NSString *direction=move<0?@"left":@"right";
+    NSString *times=[NSString stringWithFormat:@"%ld",(long)(move<0?-move:move)];
+    [self runGuestInputCommand:@[@"/usr/local/bin/workspace-input-bridge",@"arrow",direction,times] completion:^(__unused NSDictionary *result){
+        if(completion)completion();
+    }];
+}
+- (void)commitGuestText:(NSString*)text completion:(void (^)(BOOL))completion {
+    if(self.vm.state!=VZVirtualMachineStateRunning){if(completion)completion(NO);return;}
     NSData *data=[text dataUsingEncoding:NSUTF8StringEncoding];
-    if(!data.length||data.length>16384){[self inputNotice:@"本次输入过长，请使用复制粘贴。"];return;}
+    if(!data.length||data.length>16384){[self inputNotice:@"本次输入过长，请使用复制粘贴。"];if(completion)completion(NO);return;}
     [self runGuestInputCommand:@[@"/usr/local/bin/workspace-input-bridge",@"text",[data base64EncodedStringWithOptions:0]] completion:^(NSDictionary *result){
-        if(![result[@"text_committed"]boolValue])[self inputNotice:@"文字未能输入，请保持目标输入框的焦点并松开修饰键后重试。"];
+        BOOL committed=[result[@"text_committed"]boolValue];
+        if(!committed)[self inputNotice:@"文字未能输入，请保持目标输入框的焦点并松开修饰键后重试。"];
+        if(completion)completion(committed);
     }];
 }
 - (void)toggleTrackpadDirection:(NSMenuItem*)item {
@@ -415,7 +425,8 @@ static void Relay(int a,int b) {
     self.listener=[VZVirtioSocketListener new];self.listener.delegate=self;
     [(VZVirtioSocketDevice*)self.vm.socketDevices.firstObject setSocketListener:self.listener forPort:18791];
     self.window=[[NSWindow alloc]initWithContentRect:NSMakeRect(60,60,1152,720) styleMask:(NSWindowStyleMaskTitled|NSWindowStyleMaskClosable|NSWindowStyleMaskMiniaturizable|NSWindowStyleMaskResizable) backing:NSBackingStoreBuffered defer:NO];self.window.title=@"Workspace VM";self.window.delegate=self;self.window.acceptsMouseMovedEvents=YES;
-    WorkspaceMachineView *view=[[WorkspaceMachineView alloc]initWithFrame:self.window.contentView.bounds];self.machineView=view;view.wheelMultiplier=[[NSUserDefaults standardUserDefaults]doubleForKey:@"WorkspaceWheelMultiplier"];if(view.wheelMultiplier<1||view.wheelMultiplier>8)view.wheelMultiplier=2;view.correctTrackpadDirection=[[NSUserDefaults standardUserDefaults]boolForKey:@"WorkspaceCorrectTrackpadDirection"];__weak ConsoleHost *weakHost=self;view.commitTextHandler=^(NSString *text){[weakHost commitGuestText:text];};view.copyHandler=^{[weakHost copyGuestClipboard:nil];};view.pasteHandler=^{[weakHost pasteGuestClipboard:nil];};view.controlShortcutHandler=^(NSString *key,BOOL shifted){[weakHost sendGuestShortcut:key shifted:shifted];};view.autoresizingMask=NSViewWidthSizable|NSViewHeightSizable;view.virtualMachine=self.vm;view.capturesSystemKeys=NO;self.window.contentView=view;[self.window makeFirstResponder:view];
+    WorkspaceMachineView *view=[[WorkspaceMachineView alloc]initWithFrame:self.window.contentView.bounds];self.machineView=view;view.wheelMultiplier=[[NSUserDefaults standardUserDefaults]doubleForKey:@"WorkspaceWheelMultiplier"];if(view.wheelMultiplier<1||view.wheelMultiplier>8)view.wheelMultiplier=2;view.correctTrackpadDirection=[[NSUserDefaults standardUserDefaults]boolForKey:@"WorkspaceCorrectTrackpadDirection"];__weak ConsoleHost *weakHost=self;view.commitTextHandler=^(NSString *text, void (^done)(BOOL)){[weakHost commitGuestText:text completion:done];};
+    view.caretMoveHandler=^(NSInteger move, void (^done)(void)){[weakHost moveGuestCaret:move completion:done];};view.copyHandler=^{[weakHost copyGuestClipboard:nil];};view.pasteHandler=^{[weakHost pasteGuestClipboard:nil];};view.controlShortcutHandler=^(NSString *key,BOOL shifted){[weakHost sendGuestShortcut:key shifted:shifted];};view.autoresizingMask=NSViewWidthSizable|NSViewHeightSizable;view.virtualMachine=self.vm;view.capturesSystemKeys=NO;self.window.contentView=view;[self.window makeFirstResponder:view];
     NSMenu *bar=[NSMenu new];NSMenuItem *menuItem=[NSMenuItem new];[bar addItem:menuItem];NSMenu *appMenu=[NSMenu new];
     NSMenuItem *pause=[appMenu addItemWithTitle:@"暂停 Workspace 联网" action:@selector(changeChannel:) keyEquivalent:@""];pause.tag=1;pause.target=self;
     NSMenuItem *resume=[appMenu addItemWithTitle:@"恢复 Workspace 专用联网" action:@selector(changeChannel:) keyEquivalent:@""];resume.tag=2;resume.target=self;
