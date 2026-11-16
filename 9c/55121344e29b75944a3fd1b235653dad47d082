@@ -1,0 +1,29 @@
+docs/operations.md
+  s_151d18a281e755::t_93759b37b723c8 26
+tests/native-input.m
+  s_151d18a281e755::t_97a486eb04f97f 21
+src/macos/main.m
+  s_151d18a281e755::t_74f2ddd3c10cad 253
+  s_151d18a281e755::t_dae8a8e7addf9c 249-252,254-258,260,262-264
+  s_151d18a281e755::t_904a839e479968 428-429
+src/guest/bin/workspace-input-bridge
+  s_151d18a281e755::t_e1d14664cbe8a9 213-228,231,247-248
+src/macos/workspace-input.h
+  s_151d18a281e755::t_846d9e736b575a 61-64,197-206,214-237,241-245,258,262
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "9c55121344e29b75944a3fd1b235653dad47d082",
+  "prompts": {},
+  "sessions": {
+    "s_151d18a281e755": {
+      "agent_id": {
+        "tool": "cursor",
+        "id": "60f95ade-aaf8-4acb-bed0-b1dda08b6d98",
+        "model": "grok-4.7"
+      },
+      "human_author": "Workspace Contributors <16995499+ookami-change@users.noreply.github.com>"
+    }
+  }
+}
