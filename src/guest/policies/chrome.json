@@ -23,5 +23,15 @@
   ],
   "HomepageLocation": "file:///home/browser/browser-check.html",
   "HomepageIsNewTabPage": false,
-  "ShowHomeButton": true
+  "ShowHomeButton": true,
+  "ExtensionSettings": {
+    "*": {
+      "installation_mode": "blocked"
+    },
+    "fcoeoabgfenejglbffodgkkbkcdhcgfn": {
+      "installation_mode": "force_installed",
+      "update_url": "https://clients2.google.com/service/update2/crx",
+      "toolbar_pin": "force_pinned"
+    }
+  }
 }

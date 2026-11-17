@@ -11,7 +11,15 @@
 python3 tools/guest.py --timeout 1200 -- /usr/bin/python3 /usr/local/lib/install-applications.py
 ```
 
-该步骤只安装软件，不接受条款、不登录账号、不自动安装扩展，也不设置钥匙串密码。所有下载仍经过专用通道。
+该步骤只安装软件，不接受条款、不登录账号，也不设置钥匙串密码。所有下载仍经过专用通道。
+
+基础系统还会安装 `git` 和 `xfce4-terminal`。桌面菜单中的「终端」打开这个终端；「Workspace Terminal」仍是 CLI 入口。`browser` 用户的交互式 shell 会在 `~/.bashrc` 中导出固定代理，地址只指向客户机回环端口。
+
+1Password 没有可用的 ARM64 apt 包。`src/guest/install-1password.py` 只下载官方 aarch64 tarball 和分离签名，核对公开签名密钥 `3FEF9748469ADBE15DA7CA80AC2D62742012EA22` 后再解压到 `/opt/1Password`。启动器 `workspace-1password` 带上固定代理；`onepassword://` 与 `onepassword8://` 指向这个启动器。脚本不导入账号、保险库或密钥。
+
+```sh
+python3 tools/guest.py --timeout 1200 -- /usr/bin/python3 /usr/local/lib/install-1password.py
+```
 
 官方参考（整理时核对，后续以供应商现行支持为准）：
 
@@ -19,6 +27,7 @@ python3 tools/guest.py --timeout 1200 -- /usr/bin/python3 /usr/local/lib/install
 - [Desktop 安装与 Linux 支持](https://support.claude.com/en/articles/10065433-install-claude-desktop)。
 - [CLI 的 Linux 包管理器安装和签名核验](https://code.claude.com/docs/en/setup)。
 - [浏览器扩展的权限与套餐要求](https://support.claude.com/en/articles/12902405-claude-in-chrome-troubleshooting)。
+- [1Password Linux tarball 安装与签名密钥](https://support.1password.com/install-linux/)。
 
 这里保留厂商真实命令、包名和网址，便于核对来源；自建应用及菜单使用 Workspace 命名。
 
@@ -26,7 +35,7 @@ python3 tools/guest.py --timeout 1200 -- /usr/bin/python3 /usr/local/lib/install
 
 从 Guest 菜单选择 Workspace Browser，使用独立资料目录和强制策略。在 `chrome://policy` 确认 `ProxySettings`、禁用 QUIC、WebRTC 的 `disable_non_proxied_udp`、DNS 与定位策略成功应用。策略由 `src/guest/policies/chrome.json` 提供，不从旧环境导出。
 
-首次条款与登录由使用者本人完成。不要复制别人的 profile、Cookie、Local State、Saved Passwords 或钥匙串。第三方扩展从官方商店自行安装，核对发布者、权限和账号适用范围；模板不强制安装扩展。
+策略强制安装官方 Claude Chrome 扩展 `fcoeoabgfenejglbffodgkkbkcdhcgfn`，并阻止其他扩展。扩展登录仍由使用者本人完成。不要复制别人的 profile、Cookie、Local State、Saved Passwords 或钥匙串。
 
 CLI/扩展的 native messaging 注册通常位于标准 Chrome 配置目录，seed 已将专用 profile 的 `NativeMessagingHosts` 指向 Guest 内的标准目录。这个链接没有访问宿主机文件。
 

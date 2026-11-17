@@ -206,6 +206,22 @@ class ImageAndPublicationTests(unittest.TestCase):
         self.assertNotIn(value, json.dumps(findings))
         self.assertTrue(scan_text('backup.raw', b'data'))
         self.assertFalse(scan_text('example.txt', b'/home/browser/Workspace'))
+        self.assertFalse(scan_text('src/macos/AppIcon.png', b'\x89PNG'))
+        self.assertTrue(scan_text('notes/screenshot.png', b'\x89PNG'))
+        policy = json.loads((ROOT / 'src/guest/policies/chrome.json').read_text())
+        self.assertEqual(policy['ExtensionSettings']['*']['installation_mode'], 'blocked')
+        extension = policy['ExtensionSettings']['fcoeoabgfenejglbffodgkkbkcdhcgfn']
+        self.assertEqual(extension['installation_mode'], 'force_installed')
+        self.assertEqual(extension['update_url'], 'https://clients2.google.com/service/update2/crx')
+        published = [(ROOT / name).read_text() for name in [
+            'src/guest/setup.sh', 'src/guest/bin/workspace-1password', 'src/guest/install-1password.py']]
+        combined = '\n'.join(published)
+        self.assertIn('\n  curl ca-certificates gnupg openssh-client git ', published[0])
+        self.assertIn('xfce4-terminal --title=终端', published[0])
+        self.assertIn('# workspace fixed proxy', published[0])
+        self.assertIn('3FEF9748469ADBE15DA7CA80AC2D62742012EA22', published[2])
+        self.assertNotIn('/Users/', combined)
+        self.assertNotIn('17891', combined)
 
 
 if __name__ == '__main__':

@@ -12,6 +12,8 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 BLOCKED_SUFFIXES = {'.raw', '.img', '.iso', '.qcow2', '.dmg', '.deb', '.zip', '.gz', '.xz', '.png', '.jpg', '.sqlite', '.db', '.pem', '.key', '.p12', '.log'}
+# The Dock icon is the only image that belongs in this source release.
+ALLOWED_IMAGES = {'src/macos/AppIcon.png'}
 PATTERNS = {
     'personal_home_path': re.compile(r'/(?:Users|home)/(?!browser(?:/|\b)|runner(?:/|\b)|example(?:/|\b))[A-Za-z][\w.-]*/'),
     'private_key_material': re.compile(r'-----BEGIN (?:OPENSSH |RSA |EC |DSA )?PRIVATE KEY-----'),
@@ -24,6 +26,8 @@ PATTERNS = {
 
 def scan_text(path, raw):
     findings = []
+    if path in ALLOWED_IMAGES:
+        return findings
     if Path(path).suffix.lower() in BLOCKED_SUFFIXES or any(x in Path(path).parts for x in ['.ssh', 'browser-profile', 'keyrings', 'local-secrets']):
         findings.append({'path': path, 'rule': 'private_or_binary_artifact'})
     try:

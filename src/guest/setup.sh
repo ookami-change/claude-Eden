@@ -19,8 +19,8 @@ apt-get -o DPkg::Lock::Timeout=300 install -y --no-install-recommends \
   xserver-xorg-core xserver-xorg-input-libinput xserver-xorg-video-fbdev \
   lightdm lightdm-gtk-greeter openbox dbus-x11 xterm x11-xserver-utils \
   spice-vdagent gnome-keyring seahorse libsecret-tools \
-  curl ca-certificates gnupg openssh-client locales fonts-dejavu-core fonts-wqy-zenhei \
-  libxtst6 libx11-xcb1 libgtk-3-0t64 libnss3
+  curl ca-certificates gnupg openssh-client git locales fonts-dejavu-core fonts-wqy-zenhei \
+  libxtst6 libx11-xcb1 libgtk-3-0t64 libnss3 xfce4-terminal
 locale-gen en_SG.UTF-8
 update-locale LANG=en_SG.UTF-8
 mkdir -p /etc/lightdm/lightdm.conf.d /etc/X11/xorg.conf.d /etc/systemd/system/lightdm.service.d
@@ -66,6 +66,7 @@ cat >/home/browser/.config/openbox/menu.xml <<'EOF'
 <item label="Workspace Browser"><action name="Execute"><command>/usr/local/bin/workspace-browser</command></action></item>
 <item label="Workspace Desktop"><action name="Execute"><command>/usr/local/bin/workspace-desktop</command></action></item>
 <item label="Workspace Terminal"><action name="Execute"><command>/usr/bin/xterm -T 'Workspace Terminal'</command></action></item>
+<item label="终端"><action name="Execute"><command>xfce4-terminal --title=终端</command></action></item>
 </menu></openbox_menu>
 EOF
 mkdir -p /home/browser/.config/google-chrome/NativeMessagingHosts /home/browser/.config/workspace-chrome
@@ -87,6 +88,18 @@ x-scheme-handler/http=workspace-browser.desktop
 x-scheme-handler/https=workspace-browser.desktop
 EOF
 chmod 755 /home/browser/.config/openbox/autostart
+if ! grep -q '# workspace fixed proxy' /home/browser/.bashrc 2>/dev/null; then
+  cat >>/home/browser/.bashrc <<'EOF'
+
+# workspace fixed proxy
+export http_proxy=http://127.0.0.1:18791
+export https_proxy=http://127.0.0.1:18791
+export HTTP_PROXY=http://127.0.0.1:18791
+export HTTPS_PROXY=http://127.0.0.1:18791
+export no_proxy=localhost,127.0.0.1,::1
+export NO_PROXY=localhost,127.0.0.1,::1
+EOF
+fi
 chown -R browser:browser /home/browser
 cat >>/etc/environment <<'EOF'
 http_proxy="http://127.0.0.1:18791"

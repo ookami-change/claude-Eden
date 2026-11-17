@@ -51,6 +51,8 @@ python3 tools/check_publication.py
 python3 tools/build_app.py
 ```
 
+`tools/build_app.py` 使用 `src/macos/AppIcon.png` 生成 Dock 图标。构建结果留在本机，不随仓库发布。
+
 完整安装需要你自己的节点、证书指纹、官方 Ubuntu ARM64 文件和 Mihomo 可执行文件。模板里的地址、凭据和校验值故意不可用，工具会拒绝直接使用模板。
 
 ## 目录

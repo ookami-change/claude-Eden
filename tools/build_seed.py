@@ -16,7 +16,7 @@ def build(base):
     def add(path, data, mode=0o644):
         content[path] = (data.encode() if isinstance(data, str) else data, mode)
     for name in ['workspace-socket-proxy.py', 'workspace-console-maintenance.py', 'workspace-guest-check.py',
-                 'workspace-input-channel.py', 'workspace-ssh-guest.py', 'install-applications.py']:
+                 'workspace-input-channel.py', 'workspace-ssh-guest.py', 'install-applications.py', 'install-1password.py']:
         add('/usr/local/lib/' + name, (REPO / 'src/guest' / name).read_bytes(), 0o700 if 'maintenance' in name else 0o755)
     for path in sorted((REPO / 'src/guest/bin').iterdir()):
         add('/usr/local/bin/' + path.name, path.read_bytes(), 0o755)

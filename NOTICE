@@ -7,3 +7,5 @@ respective publishers and verify their signatures/checksums. In particular,
 Mihomo is a separate GPL-licensed dependency, not included in this MIT source release.
 The Mos application is neither bundled nor modified; the input adapter detects
 its public application identifier/event tag to keep mouse and trackpad behavior separate.
+src/macos/AppIcon.png is the Dock image used when building the host app. It is
+not part of the MIT code license.
