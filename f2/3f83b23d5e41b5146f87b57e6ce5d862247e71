@@ -1,0 +1,50 @@
+tools/build_app.py
+  s_151d18a281e755::t_726fcc67993249 13-21,92-93,95-97,99-103
+  s_151d18a281e755::t_4daf81a4d2b5a0 22-91,98
+  s_151d18a281e755::t_e88bb4efe9a755 94
+  s_151d18a281e755::t_29cdc61ff631e0 119,122-123
+  s_151d18a281e755::t_ba734139db477d 6-7
+src/guest/policies/chrome.json
+  s_151d18a281e755::t_3cd23ce9ba0d43 26-36
+README.md
+  s_151d18a281e755::t_298234bb73da7d 54-55
+tests/test_boundaries.py
+  s_151d18a281e755::t_d2eb64057b5ce3 209-218,220-224
+  s_151d18a281e755::t_55620ace7b3fce 219
+tools/build_seed.py
+  s_151d18a281e755::t_aa7c74284fdc1c 19
+src/guest/setup.sh
+  s_151d18a281e755::t_621b4de1076829 69
+  s_151d18a281e755::t_3b4d0fb2865eba 91-102
+  s_151d18a281e755::t_e098581dab50e1 22-23
+tools/check_publication.py
+  s_151d18a281e755::t_2cfdc689a7f571 15-16
+  s_151d18a281e755::t_b50d69a2a040d9 29-30
+src/guest/install-1password.py
+  s_151d18a281e755::t_6612b415ba9e21 1-95,97-145
+  s_151d18a281e755::t_c1ec2db69b7566 96
+src/guest/bin/workspace-1password
+  s_151d18a281e755::t_db07b1b9100568 1-8
+NOTICE
+  s_151d18a281e755::t_a126d700748035 10-11
+docs/applications.md
+  s_151d18a281e755::t_d670734cb1d64b 38
+  s_151d18a281e755::t_d4b7493eaa505d 30
+  s_151d18a281e755::t_5985e0ddb89d0f 14-22
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "f23f83b23d5e41b5146f87b57e6ce5d862247e71",
+  "prompts": {},
+  "sessions": {
+    "s_151d18a281e755": {
+      "agent_id": {
+        "tool": "cursor",
+        "id": "60f95ade-aaf8-4acb-bed0-b1dda08b6d98",
+        "model": "grok-4.7"
+      },
+      "human_author": "Workspace Contributors <16995499+ookami-change@users.noreply.github.com>"
+    }
+  }
+}
