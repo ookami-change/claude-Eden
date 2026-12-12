@@ -44,8 +44,8 @@ SSH 集成转发的是**签名请求与结果**，用于 SSH 身份认证；它�
 基本构建检查（不会安装、启动虚拟机或修改网络）：
 
 ```sh
-git clone https://github.com/ookami-change/workspace-isolated-vm.git
-cd workspace-isolated-vm
+git clone https://github.com/ookami-change/claude-Eden.git
+cd claude-Eden
 python3 -m unittest discover -s tests -v
 python3 tools/check_publication.py
 # 仅 Apple Silicon Mac；需要 Xcode Command Line Tools
