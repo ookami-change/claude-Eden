@@ -48,6 +48,20 @@ python3 "$HOME/Library/Application Support/WorkspaceVM/isolated-vm/workspace-ssh
 
 Guest SSH 配置指定受限 agent 与专用代理，默认 `ForwardAgent no`。首次 SSH 主机指纹必须从可信渠道核对。第三方程序需要 agent 时，在 Guest 自行设置 `SSH_AUTH_SOCK=/run/workspace-ssh/agent.sock`。SSH 开关与外网暂停是不同开关，两者都要满足才能正常使用。
 
+## 只读查看 Guest 家目录
+
+在虚拟机已经运行、管理套接字可用时，于安装目录执行。默认挂到 `~/Library/Application Support/WorkspaceVM/guest-home`，只读。
+
+```sh
+python3 "$HOME/Library/Application Support/WorkspaceVM/isolated-vm/vm-home-export.py"
+```
+
+这不会给 Guest 增加共享目录。停止该进程后，宿主机上的只读视图随之断开。
+
+## 经 TCP 到达固定节点
+
+`udp_tcp_bridge.py` 只做数据报搬运。服务端参数是操作者自己的转发地址和唯一的节点地址；客户端把本地 UDP 端口接到该 TCP。不要把真实节点、跳板或证书写进仓库。专用内核的节点配置仍只有一条，证书校验保持打开。
+
 ## 升级或修改配置
 
 1. 正常关闭 VM，单独备份整个私有状态目录和应用；备份含凭据，放在自己的受保护存储。

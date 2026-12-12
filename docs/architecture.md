@@ -37,6 +37,14 @@ flowchart LR
 
 暂停网络不会关闭这些本地管理与输入通道。自动剪贴板或 SSH 的开关必须单独管理。
 
+## 只读查看 Guest 家目录
+
+宿主机可以单独运行 `vm-home-export.py`。它通过已有的管理套接字向 Guest 逐个读取 `/home/browser` 下的路径，再在 `127.0.0.1:18793` 提供只读 WebDAV。挂载地址带一次性 token。Guest 不增加共享目录，也看不到宿主机文件。写请求直接拒绝。
+
+## 可选的 UDP over TCP
+
+专用内核仍然只有一个 Hysteria2 节点，并继续校验证书指纹。如果到达该节点的 UDP 被路径丢掉，操作者可以在自己控制的 TCP 通道两端运行 `udp_tcp_bridge.py`，只转发这一个目的地址。桥不内置节点，也不改 Guest 的网络边界。
+
 ## 运行数据与源码分离
 
 源码留在 Git。节点、配置生成结果、镜像、日志、socket、PID、验收及个人设置只在 `~/Library/Application Support/WorkspaceVM`。检查器记录哈希，不把运行数据纳入 Git。
