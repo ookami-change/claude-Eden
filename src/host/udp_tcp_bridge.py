@@ -3,16 +3,19 @@
 
 server BIND PORT DEST_HOST DEST_PORT
     Accept TCP connections. Each connection owns one UDP socket aimed at DEST.
+    A closed TCP connection releases that socket instead of leaving a thread behind.
 
 client BIND PORT TCP_HOST TCP_PORT
     Listen for UDP. Each source address gets its own TCP connection.
-    The operator supplies both addresses; this program has no node list.
+    Idle flows are closed. The operator supplies both addresses; this program has no node list.
 """
 
 import socket
 import struct
 import sys
 import threading
+import time
+import time
 
 MAX_DGRAM = 9000
 
@@ -41,6 +44,7 @@ def write_frame(sock, payload):
 
 def handle_server(conn, dest):
     udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    udp.settimeout(1)
     try:
         conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
 
@@ -49,17 +53,38 @@ def handle_server(conn, dest):
                 while True:
                     udp.sendto(read_frame(conn), dest)
             except Exception:
-                conn.close()
+                pass
+            finally:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+                try:
+                    udp.close()
+                except Exception:
+                    pass
 
         threading.Thread(target=tcp_to_udp, daemon=True).start()
         while True:
-            payload, _addr = udp.recvfrom(MAX_DGRAM)
-            write_frame(conn, payload)
-    except Exception:
-        pass
+            try:
+                payload, _addr = udp.recvfrom(MAX_DGRAM)
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            try:
+                write_frame(conn, payload)
+            except Exception:
+                break
     finally:
-        conn.close()
-        udp.close()
+        try:
+            conn.close()
+        except Exception:
+            pass
+        try:
+            udp.close()
+        except Exception:
+            pass
 
 
 def serve(bind, port, dest_host, dest_port):
@@ -70,7 +95,10 @@ def serve(bind, port, dest_host, dest_port):
     listener.listen(16)
     while True:
         conn, _addr = listener.accept()
-        threading.Thread(target=handle_server, args=(conn, dest), daemon=True).start()
+        try:
+            threading.Thread(target=handle_server, args=(conn, dest), daemon=True).start()
+        except RuntimeError:
+            conn.close()
 
 
 def connect_once(host, port):
@@ -83,7 +111,9 @@ def client(bind, port, tcp_host, tcp_port):
     udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     udp.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     udp.bind((bind, int(port)))
+    udp.settimeout(5)
     flows = {}
+    seen = {}
     lock = threading.Lock()
 
     def downlink(tcp, addr):
@@ -102,8 +132,21 @@ def client(bind, port, tcp_host, tcp_port):
                 pass
 
     while True:
-        payload, addr = udp.recvfrom(MAX_DGRAM)
+        try:
+            payload, addr = udp.recvfrom(MAX_DGRAM)
+        except socket.timeout:
+            now = time.monotonic()
+            with lock:
+                stale = [item for item, when in seen.items() if now - when > 30]
+                for item in stale:
+                    sock = flows.pop(item, None)
+                    seen.pop(item, None)
+                    if sock is not None:
+                        sock.close()
+            continue
+        now = time.monotonic()
         with lock:
+            seen[addr] = now
             tcp = flows.get(addr)
         if tcp is None:
             try:
