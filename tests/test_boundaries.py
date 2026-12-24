@@ -74,6 +74,37 @@ class ConfigTests(unittest.TestCase):
                 self.c.verify_exit()
             save.assert_not_called()
 
+    def test_probe_pins_public_ipv4_through_same_proxy(self):
+        for socks, flag in [(True, '--socks5-hostname'), (False, '--proxy')]:
+            dns = json.dumps({'Status': 0, 'Answer': [{'type': 1, 'data': '8.8.8.8'}]})
+            with mock.patch.object(self.c.subprocess, 'run', side_effect=[
+                    mock.Mock(returncode=0, stdout=dns), mock.Mock(returncode=0, stdout='ok')]) as run:
+                self.assertEqual(self.c.fetch('https://api.country.is/', socks), 'ok')
+                first, second = [call.args[0] for call in run.call_args_list]
+                for cmd in (first, second):
+                    self.assertIn(flag, cmd)
+                    self.assertIn('-q', cmd)
+                    self.assertNotIn('--insecure', cmd)
+                self.assertEqual(first[-1], 'https://1.1.1.1/dns-query?name=api.country.is&type=A')
+                self.assertEqual(second[second.index('--connect-to')+1], 'api.country.is:443:8.8.8.8:443')
+                self.assertEqual(second[-1], 'https://api.country.is/')
+
+    def test_probe_never_falls_back_to_hostname(self):
+        for kind, value in [(28, '::1'), (1, '127.0.0.1'), (1, '169.254.169.254'), (1, '224.0.0.1')]:
+            dns = json.dumps({'Status': 0, 'Answer': [{'type': kind, 'data': value}]})
+            with mock.patch.object(self.c.subprocess, 'run', return_value=mock.Mock(returncode=0, stdout=dns)) as run:
+                with self.assertRaises(RuntimeError):
+                    self.c.fetch('https://www.cloudflare.com/cdn-cgi/trace')
+                run.assert_called_once()
+
+    def test_legacy_upgrade_preserves_exit_checks(self):
+        from tools.upgrade_exit_probe import upgrade
+        source = (ROOT / 'src/host/controller.py').read_text()
+        legacy = 'def fetch(url): pass\n\ndef verify_exit(): raise RuntimeError("pin")\n'
+        updated = upgrade(legacy, source)
+        self.assertTrue(updated.endswith(legacy[legacy.index('def verify_exit'):]))
+        self.assertEqual(upgrade(updated, source), updated)
+
     def test_retry_transport_but_not_tls_failure(self):
         for error, count in [(28, 2), (60, 1), (22, 1)]:
             with self.subTest(error=error), mock.patch.object(self.c.subprocess, 'run', return_value=mock.Mock(returncode=error, stdout='')) as run:

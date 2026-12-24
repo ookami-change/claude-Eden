@@ -141,9 +141,29 @@ def api(route):
 
 
 def fetch(url, socks=False, retry_transport=False):
-    proxy = ['--socks5-hostname', '127.0.0.1:18791'] if socks else ['--proxy', PROXY]
+    # Match the VM gateway. A proxy can resolve a hostname to IPv6 even with curl -4.
+    hosts = {'https://www.cloudflare.com/cdn-cgi/trace': 'www.cloudflare.com',
+             'https://api.country.is/': 'api.country.is'}
+    host = hosts.get(url)
+    if not host:
+        return _probe_request(url, socks, retry_transport, [])
+    dns = 'https://1.1.1.1/dns-query?name=' + host + '&type=A'
+    reply = json.loads(_probe_request(dns, socks, retry_transport, ['-H', 'Accept: application/dns-json']))
+    if reply.get('Status') == 0:
+        for answer in reply.get('Answer', []):
+            if answer.get('type') == 1:
+                address = ipaddress.IPv4Address(answer['data'])
+                if address.is_global and not address.is_multicast:
+                    # Only the CONNECT destination changes. TLS still verifies the original hostname.
+                    return _probe_request(url, socks, retry_transport,
+                                          ['--connect-to', f'{host}:443:{address}:443'])
+    raise RuntimeError('No public IPv4 address for exit probe')
+
+
+def _probe_request(url, socks, retry_transport, options):
+    proxy = ['--socks5-hostname', '127.0.0.1:' + str(PORT)] if socks else ['--proxy', PROXY]
     argv = ['/usr/bin/sandbox-exec', '-f', str(PROFILE), '/usr/bin/curl',
-            '--silent', '--show-error', '--fail', *proxy, '--noproxy', '',
+            '-q', '--silent', '--show-error', '--fail', *proxy, '--noproxy', '', *options,
             '--connect-timeout', '5', '--max-time', '12', url]
     attempts = 2 if retry_transport else 1
     for attempt in range(attempts):
