@@ -19,7 +19,7 @@
 static NSString *rootPath;
 static BOOL running = YES;
 static void Log(NSString *s) { fprintf(stderr, "%s\n", [s UTF8String]); fflush(stderr); }
-static BOOL BridgeAllowed(void) {
+static BOOL CheckBridgeLease(void) {
     NSData *data=[NSData dataWithContentsOfFile:[rootPath stringByAppendingPathComponent:@"bridge-lease.json"]];
     NSDictionary *lease=data?[NSJSONSerialization JSONObjectWithData:data options:0 error:NULL]:nil;
     if(![lease isKindOfClass:NSDictionary.class] || ![lease[@"allowed"] boolValue] || [lease[@"valid_until_epoch"] doubleValue]<NSDate.date.timeIntervalSince1970)return NO;
@@ -28,6 +28,13 @@ static BOOL BridgeAllowed(void) {
     if(pid<2 || kill(pid,0)!=0 || proc_pidpath(pid,path,sizeof(path))<=0)return NO;
     NSString *core=[[rootPath stringByDeletingLastPathComponent]stringByAppendingPathComponent:@"bin/mihomo"];
     return [core isEqualToString:[NSString stringWithUTF8String:path]];
+}
+static BOOL BridgeAllowed(void) {
+    // Relay can run for days inside one dispatch block. Drain each lease check
+    // before polling again, including when validation returns early.
+    @autoreleasepool {
+        return CheckBridgeLease();
+    }
 }
 static BOOL WriteAll(int fd, const void *p, size_t n) {
     while (n) { ssize_t k=write(fd,p,n); if(k<0 && errno==EINTR)continue; if(k<=0)return NO; p=(const char*)p+k;n-=k; } return YES;
