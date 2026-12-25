@@ -17,6 +17,9 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from snapshot import check, load, publish
 from worker import build
+if not (HERE/'access.py').is_file():
+    sys.path.insert(0, str(HERE.parent/'host'))
+import access
 
 BASE = Path.home()/'Library/Application Support/WorkspaceVM'
 ROOT = BASE/'builder'
@@ -29,7 +32,7 @@ def guest(argv):
     info = CONTROL.lstat()
     check(stat.S_ISSOCK(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o077,
           'Unexpected VM control socket')
-    msg = dict(op='guest', request=dict(argv=GUEST+argv, timeout=10))
+    msg = dict(op='guest', request=dict(argv=GUEST+argv, timeout=10, protocol=2, channel="builder"))
     with socket.socket(socket.AF_UNIX) as sock:
         sock.settimeout(20)
         sock.connect(str(CONTROL))
@@ -38,7 +41,7 @@ def guest(argv):
             raw = stream.read(32769)
     check(len(raw) <= 32768, 'Oversize response')
     reply = json.loads(raw)
-    check(reply.get('exit_code') == 0, 'Guest call failed')
+    check(reply.get('protocol') == 2 and reply.get('exit_code') == 0, 'Guest call failed')
     return reply['stdout'].strip()
 
 
@@ -50,7 +53,8 @@ def exchange(ticket, offset, data, done):
                   base64.b64encode(data).decode(), str(int(done))])
     if not line:
         return '', b''
-    nonce, encoded = json.loads(line)
+    version, nonce, encoded = json.loads(line)
+    check(type(version) is int and version == 2, 'Upgrade Guest builder')
     check(re.fullmatch('[a-f0-9]{24}', nonce) and len(encoded) <= 10924, 'Invalid frame')
     return nonce, base64.b64decode(encoded, validate=True)
 
@@ -79,6 +83,7 @@ class Jobs:
         self.key, self.lock = load(root)
         self.task = self.lock['profile']['name']
         self.path = root/('result-'+self.key+'.json')
+        self.ticket = access.token('build', self.task)
         self.worker = None
         self.last = float('-inf')
         if self.path.exists():
@@ -87,22 +92,33 @@ class Jobs:
                 publish(self.path, receipt(dict(state='failed', job=previous['job']), self.lock))
             self.last = time.monotonic()-max(0, time.time()-self.path.stat().st_mtime)
 
+    def active(self):
+        return bool(self.ticket and access.token('build', self.task) == self.ticket)
+
     def execute(self, job):
         try:
-            data = receipt(dict(job=job, **build(self.root, self.key, self.lock, self.control)), self.lock)
+            data = receipt(dict(job=job, **build(self.root, self.key, self.lock, self.control, self.active)), self.lock)
+            check(self.active(), 'Revoked')
+            access.audit('build', 'ok')
         except Exception:
             data = receipt(dict(state='failed', job=job), self.lock)
+            access.audit('build', 'failed', 'unavailable' if self.active() else 'cancelled')
         publish(self.path, data)
 
     def dispatch(self, code):
-        check(code in (b'B', b'S'), 'Unsupported request')
+        if not self.active() or code not in (b'B', b'S'):
+            access.audit('build', 'denied', 'policy' if not self.active() else 'invalid')
+            raise ValueError('Unsupported request')
         if (code == b'B' and (not self.worker or not self.worker.is_alive())
                 and time.monotonic()-self.last >= 60):
+            access.audit('build', 'started')
             self.last = time.monotonic()
             job = secrets.token_hex(8)
             publish(self.path, receipt(dict(state='building', job=job), self.lock))
             self.worker = threading.Thread(target=self.execute, args=(job,))
             self.worker.start()
+        else:
+            access.audit('status', 'ok')
         result = json.loads(self.path.read_bytes()) if self.path.exists() else dict(state='idle')
         return receipt(result, self.lock)
 
@@ -127,11 +143,11 @@ def session(jobs, ticket, incoming):
             stream.close()
             channel.close()
             try:
-                offset, sent, used = 0, 0, False
+                offset, sent, used, requested = 0, 0, False, False
                 client.settimeout(1)
                 api.settimeout(1)
                 until = time.monotonic()+60
-                while time.monotonic() < until:
+                while time.monotonic() < until and jobs.active():
                     if incoming:
                         offset += len(incoming)
                         check(offset <= 65536, 'Input limit')
@@ -141,15 +157,20 @@ def session(jobs, ticket, incoming):
                         used = True
                         code = api.recv(2)
                         if code:
+                            requested = True
                             api.sendall(jobs.dispatch(code))
                     data = client.recv(8192) if client in ready else b''
                     done = client in ready and not data
                     sent += len(data)
                     check(sent <= 65536, 'Output limit')
+                    if not jobs.active():
+                        return
                     new, incoming = exchange(ticket, offset, data, done)
                     if done or new != ticket:
                         return
             finally:
+                if not requested:
+                    access.audit('session', 'denied', 'invalid')
                 if proc.poll() is None:
                     proc.kill()
 
@@ -162,8 +183,14 @@ def main():
         jobs = Jobs(ROOT, CONTROL)
         while True:
             try:
+                if not jobs.active():
+                    if not (jobs.worker and jobs.worker.is_alive()):
+                        jobs.ticket = access.token('build', jobs.task)
+                    if not jobs.active():
+                        time.sleep(.5)
+                        continue
                 ticket, data = exchange('', 0, b'', False)
-                if ticket:
+                if ticket and jobs.active():
                     session(jobs, ticket, data)
                     continue
             except (OSError, ValueError, KeyError, TypeError, RecursionError):

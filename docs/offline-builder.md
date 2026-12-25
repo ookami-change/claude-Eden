@@ -54,6 +54,8 @@ REV="$(git rev-parse --verify HEAD)"
 
 `pair` 通过已信任的维护通道把客户端写入 Guest 的 `~/.local/bin/workspace-build`，专用密钥和配置位于 `~/.local/share/workspace-builder/`。它不会修改默认 SSH 配置。配对操作需要虚拟机运行。启动时服务代码复制到 Mac 的私有运行目录，之后由当前用户登录项 `org.workspacevm.offline-builder` 管理。
 
+新版本使用 v2 维护协议和构建帧。先在[权限文件](controls.md)中只加入所需任务名，示例为 `"tasks": ["hello"]`。start 后还须在宿主机面板点击「开启构建」。关闭开关会停止轮询并撤销运行中的任务，stop 另行移除登录项。换版需重新 pair 更新 Guest 客户端。
+
 ## 在虚拟机里使用
 
 ```sh
@@ -74,7 +76,15 @@ Claude 可以在后台原样运行包装命令。一次只处理一项构建。�
 
 ## 适配自己的项目
 
-每个安装实例同一时刻只启用一份配置。将 [示例配置](../examples/builder/profile.json) 复制到仓库外。配置字段如下。
+可为多个仓库分别 prepare，每个项目使用唯一任务名。以任务名保存在 `$BASE/projects/`，同名 prepare 更新该项目，最近准备的项目成为当前选择。status 列出已有项目。切换须先停服务，核对所需快照并重新授权。
+
+```sh
+"$PY" -IB src/builder/manage.py stop
+"$PY" -IB src/builder/manage.py select hello
+"$PY" -IB src/builder/manage.py start
+```
+
+同一时刻只启用一份配置。将 [示例配置](../examples/builder/profile.json) 复制到仓库外。配置字段如下。
 
 | 字段 | 含义 |
 | --- | --- |

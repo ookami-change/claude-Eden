@@ -35,7 +35,11 @@ with os.fdopen(device, 'r+b', buffering=0) as stream:
                 request = json.loads(line)
                 if isinstance(request, dict) and 'id' in request:
                     reply_id = request['id']
-                if 'host_epoch' in request:
+                if type(request.get('protocol')) is not int or request['protocol'] != 2:
+                    raise ValueError('Upgrade maintenance')
+                if request.get('hello') is True:
+                    reply = {'hello': True}
+                elif 'host_epoch' in request:
                     epoch = float(request['host_epoch'])
                     if not 1700000000 < epoch < 4100000000:
                         raise ValueError('Invalid host time')
@@ -49,8 +53,9 @@ with os.fdopen(device, 'r+b', buffering=0) as stream:
                         raise ValueError('Invalid argv')
                     result = subprocess.run(argv, capture_output=True, timeout=min(int(request.get('timeout',60)),1200))
                     reply = {'exit_code':result.returncode,'stdout':result.stdout.decode(errors='replace')[-1048576:],'stderr':result.stderr.decode(errors='replace')[-1048576:]}
-            except Exception as exc:
-                reply = {'error':str(exc)}
+            except Exception:
+                reply = {'error':'Maintenance request failed'}
+            reply['protocol'] = 2
             if reply_id is not None:
                 reply['id'] = reply_id
             payload = json.dumps(reply).encode() + b'\n'

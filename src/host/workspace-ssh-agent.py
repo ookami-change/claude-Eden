@@ -11,24 +11,18 @@ import subprocess
 import sys
 import time
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import access
+
 BASE = Path.home() / 'Library/Application Support/WorkspaceVM'
 CONFIG = BASE / 'ssh-access.json'
-STATE = BASE / 'ssh-access-state.json'
 SOCKET = BASE / 'ssh.sock'
 PID = BASE / 'ssh-agent.pid'
 
 def read_config():
     cfg=json.loads(CONFIG.read_text())
-    cfg['enabled']=json.loads(STATE.read_text()).get('enabled') is True
+    cfg['enabled']=bool(access.token('ssh'))
     return cfg
-
-def save_config(value):
-    tmp=STATE.with_suffix('.tmp')
-    with tmp.open('w') as stream:
-        os.fchmod(stream.fileno(), 0o600)
-        json.dump({'enabled':value.get('enabled') is True},stream,indent=2)
-        stream.write('\n')
-    os.replace(tmp,STATE)
 
 def exact(sock,n):
     data=bytearray()
@@ -96,6 +90,7 @@ def run():
                 env=os.environ.copy();env['SSH_AUTH_SOCK']=str(SOCKET)
                 env['SSH_ASKPASS_REQUIRE']='never';env.pop('SSH_ASKPASS',None)
                 for row in cfg['keys']:
+                    if not access.token('ssh'):break
                     # Only paths are passed to ssh-add. No private key bytes leave ssh-add/ssh-agent.
                     p=Path(row['private_path']).expanduser()
                     if not p.is_file() or p.stat().st_uid!=os.getuid() or p.stat().st_mode&0o077:
@@ -116,7 +111,13 @@ if __name__=='__main__':
     op=sys.argv[1] if len(sys.argv)>1 else 'status'
     if op=='run':run()
     elif op in ['enable','disable']:
-        cfg=read_config();cfg['enabled']=op=='enable';save_config(cfg)
+        try:
+            access.require(op=='disable' or read_config()['keys'], 'unavailable')
+            access.change('ssh', op=='enable')
+            access.audit('ssh','ok')
+        except Exception:
+            access.audit('ssh','denied','policy')
+            raise SystemExit('SSH unavailable or denied by policy')
         for _ in range(50):
             count=list_count()
             if (op=='enable' and count==len(cfg['keys'])) or (op=='disable' and not SOCKET.exists()):break

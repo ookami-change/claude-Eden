@@ -14,9 +14,10 @@
 #include <libproc.h>
 
 // No Ethernet, directory sharing, or generic host tunnel.
-// Clipboard sharing is explicitly enabled by the person, with a detachable port.
+// Clipboard sharing is explicitly enabled by the person, on a versioned, direction-gated console.
 // The only external network channel is an opaque stream to the fixed egress proxy.
 static NSString *rootPath;
+#import "workspace-panel.h"
 static BOOL running = YES;
 static void Log(NSString *s) { fprintf(stderr, "%s\n", [s UTF8String]); fflush(stderr); }
 static BOOL LiveLease(NSDictionary *lease) {
@@ -116,6 +117,7 @@ static void Relay(int a,int b) {
 @property(strong) NSPipe *maintOut;
 @property(strong) NSMutableData *maintPending;
 @property NSUInteger maintSeq;
+@property BOOL maintenanceV2;
 @property(strong) NSPipe *serialInput;
 @property(strong) NSFileHandle *serialOutput;
 @property(strong) dispatch_queue_t maintenanceQueue;
@@ -130,7 +132,7 @@ static void Relay(int a,int b) {
 @property(strong) NSTextField *networkStatusLabel;
 @property(strong) NSTimer *networkStatusTimer;
 @property(strong) NSMenu *wheelMenu;
-@property(strong) VZVirtioConsolePort *clipboardPort;
+@property(strong) WorkspacePanel *controls;
 @property NSUInteger scrollEventCount;
 @property NSUInteger trackpadEventCount;
 @property NSUInteger mouseEventCount;
@@ -153,10 +155,12 @@ static void Relay(int a,int b) {
 @end
 @implementation ConsoleHost
 - (void)sendInputPacket:(NSDictionary*)packet {
-    if(!self.guestInputReady)return;
+    if(!self.guestInputReady || IntegrationsLocked())return;
+    NSData *epoch=IntegrationEpoch();
     NSMutableDictionary *message=[packet mutableCopy];message[@"seq"]=@(++self.inputSequence);
     NSData *data=[NSJSONSerialization dataWithJSONObject:message options:0 error:NULL];
     dispatch_async(self.inputQueue,^{
+        if(IntegrationsLocked() || ![epoch isEqual:IntegrationEpoch()])return;
         int fd=self.inputPortIn.fileHandleForWriting.fileDescriptor;
         if(!WriteAll(fd,data.bytes,data.length)||!WriteAll(fd,"\n",1))
             dispatch_async(dispatch_get_main_queue(),^{self.guestInputReady=NO;});
@@ -199,7 +203,7 @@ static void Relay(int a,int b) {
         if(trackpad)self.trackpadEventCount++;else self.mouseEventCount++;
         NSPoint pixels=WorkspaceGuestScroll(event,self.machineView.wheelMultiplier,self.machineView.correctTrackpadDirection);
         self.lastScrollMetadata=@{@"precise":@(event.hasPreciseScrollingDeltas),@"trackpad":@(trackpad),@"phase":@(event.phase),@"momentum":@(event.momentumPhase),@"mos_marked":@(WorkspaceIsMosEvent(event)),@"source_pid":@(CGEventGetIntegerValueField(event.CGEvent,kCGEventSourceUnixProcessID)),@"mac_direction_inverted":@(event.isDirectionInvertedFromDevice),@"incoming_y":@(event.scrollingDeltaY),@"guest_pixels_y":@(pixels.y),@"private_channel":@(self.guestInputReady)};
-        if(!self.guestInputReady)return event;
+        if(!self.guestInputReady || IntegrationsLocked())return event;
         NSPoint at=[self.machineView convertPoint:event.locationInWindow fromView:nil];
         NSSize size=self.machineView.bounds.size;double scale=fmin(size.width/1440.0,size.height/900.0);
         if(scale<=0)return nil;
@@ -262,15 +266,10 @@ static void Relay(int a,int b) {
         close(fd);dispatch_async(dispatch_get_main_queue(),^{completion(result);});
     }});
 }
-- (BOOL)clipboardSharingActive {
-    VZSerialPortAttachment *attachment=self.clipboardPort.attachment;
-    return [attachment isKindOfClass:VZSpiceAgentPortAttachment.class]&&[(VZSpiceAgentPortAttachment*)attachment sharesClipboard];
-}
 - (void)pasteGuestClipboard:(id)sender {
     if(self.vm.state!=VZVirtualMachineStateRunning)return;
     self.pasteShortcutCount++;
     if(self.guestInputReady){[self sendInputPacket:@{@"op":@"paste"}];return;}
-    // Native SPICE owns all clipboard formats, including images.
     [self runGuestInputCommand:@[@"/usr/local/bin/workspace-input-bridge",@"paste"] completion:^(NSDictionary *result){
         if(![result[@"shortcut_sent"]boolValue])[self inputNotice:@"未能粘贴，请先点击虚拟机中的输入框并松开修饰键，再试一次。"];
     }];
@@ -318,15 +317,6 @@ static void Relay(int a,int b) {
     [self runGuestInputCommand:@[@"/usr/local/bin/workspace-open",@"input-check"] completion:^(NSDictionary *result){
         if(![result[@"opened"]boolValue])[self inputNotice:@"未能打开输入检查页，请稍后重试。"];
     }];
-}
-- (void)toggleClipboardSharing:(NSMenuItem*)item {
-    BOOL enabled=![self clipboardSharingActive];
-    // The runtime port's attachment is mutable. Detach entirely when disabled,
-    // rather than relying on a copied pre-boot configuration property.
-    if(enabled){VZSpiceAgentPortAttachment *attachment=[[VZSpiceAgentPortAttachment alloc]init];attachment.sharesClipboard=YES;self.clipboardPort.attachment=attachment;}
-    else self.clipboardPort.attachment=nil;
-    BOOL active=[self clipboardSharingActive];
-    [[NSUserDefaults standardUserDefaults]setBool:active forKey:@"WorkspaceAutomaticClipboardSharing"];item.state=active?NSControlStateValueOn:NSControlStateValueOff;
 }
 - (void)restoreKeypad:(id)sender {
     [self runGuestInputCommand:@[@"/usr/local/bin/workspace-input-setup"] completion:^(NSDictionary *result){
@@ -416,7 +406,7 @@ static void Relay(int a,int b) {
     NSDictionary *r=[NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
     if(![r isKindOfClass:NSDictionary.class]){[self reply:@{@"error":@"Invalid request"} fd:fd];return;}
     NSString *op=r[@"op"];
-    if([op isEqual:@"status"]){[self reply:@{@"state":@(self.vm.state),@"network_devices":@(self.vm.networkDevices.count),@"shared_directories":@(self.vm.directorySharingDevices.count),@"transport":@"Virtio socket -> dedicated IPv4 gateway",@"socket_devices":@(self.vm.socketDevices.count),@"disk_caching_mode":@(self.rootDisk.cachingMode),@"disk_sync_mode":@(self.rootDisk.synchronizationMode),@"proxy_task_running":@(self.listener!=nil),@"memory_gib":@6,@"cpu_count":@4,@"input_version":@7,@"common_command_shortcuts":@YES,@"scroll_position_forwarding":@YES,@"private_input_channel_ready":@(self.guestInputReady),@"separate_input_responder":@(self.window.firstResponder==self.machineView),@"display_is_first_responder":@(self.window.firstResponder==self.machineView.displayView),@"last_input_ack":self.lastInputAck?:@{},@"application_event_router":@([NSApp isKindOfClass:WorkspaceApplication.class]),@"input_events":@{@"scroll":@(self.scrollEventCount),@"trackpad":@(self.trackpadEventCount),@"mouse":@(self.mouseEventCount),@"command_copy":@(self.copyShortcutCount),@"command_paste":@(self.pasteShortcutCount),@"command_control":@(self.controlShortcutCount),@"last_scroll":self.lastScrollMetadata?:@{}},@"host_input_method":@YES,@"copy_paste_shortcuts":@YES,@"trackpad_direction_correction":@(self.machineView.correctTrackpadDirection),@"automatic_clipboard_sharing":@([self clipboardSharingActive]),@"clipboard_port_present":@(self.clipboardPort!=nil),@"clipboard_attachment_connected":@(self.clipboardPort.attachment!=nil),@"clipboard_configured_enabled":@([[NSUserDefaults standardUserDefaults]boolForKey:@"WorkspaceAutomaticClipboardSharing"]),@"wheel_multiplier":@(self.machineView.wheelMultiplier)} fd:fd];}
+    if([op isEqual:@"status"]){[self reply:@{@"state":@(self.vm.state),@"network_devices":@(self.vm.networkDevices.count),@"shared_directories":@(self.vm.directorySharingDevices.count),@"transport":@"Virtio socket -> dedicated IPv4 gateway",@"socket_devices":@(self.vm.socketDevices.count),@"disk_caching_mode":@(self.rootDisk.cachingMode),@"disk_sync_mode":@(self.rootDisk.synchronizationMode),@"proxy_task_running":@(self.listener!=nil),@"memory_gib":@6,@"cpu_count":@4,@"input_version":@7,@"common_command_shortcuts":@YES,@"scroll_position_forwarding":@YES,@"private_input_channel_ready":@(self.guestInputReady),@"separate_input_responder":@(self.window.firstResponder==self.machineView),@"display_is_first_responder":@(self.window.firstResponder==self.machineView.displayView),@"last_input_ack":self.lastInputAck?:@{},@"application_event_router":@([NSApp isKindOfClass:WorkspaceApplication.class]),@"input_events":@{@"scroll":@(self.scrollEventCount),@"trackpad":@(self.trackpadEventCount),@"mouse":@(self.mouseEventCount),@"command_copy":@(self.copyShortcutCount),@"command_paste":@(self.pasteShortcutCount),@"command_control":@(self.controlShortcutCount),@"last_scroll":self.lastScrollMetadata?:@{}},@"host_input_method":@YES,@"copy_paste_shortcuts":@YES,@"trackpad_direction_correction":@(self.machineView.correctTrackpadDirection),@"control_version":@2,@"lease_live":@(BridgeAllowed()),@"automatic_clipboard_sharing":@(![self.controls.activeMode isEqual:@"off"]),@"clipboard_mode":self.controls.activeMode,@"wheel_multiplier":@(self.machineView.wheelMultiplier)} fd:fd];}
     else if([op isEqual:@"input-settings"]){
         NSNumber *gain=r[@"wheel_multiplier"],*correct=r[@"trackpad_direction_correction"];
         if((gain&&(![gain isKindOfClass:NSNumber.class]||![@[@1,@2,@4,@8]containsObject:gain]))||
@@ -432,10 +422,32 @@ static void Relay(int a,int b) {
     else if([op isEqual:@"show"]){[self.window orderFront:nil];[self reply:@{@"shown":@YES} fd:fd];}
     else if([op isEqual:@"guest"]){
         NSDictionary *request=r[@"request"]?:@{};
+        NSData *epoch=IntegrationEpoch();
+        if(IntegrationsLocked()){
+            AuditEvent(@"maintenance",@"denied",@"locked");
+            [self reply:@{@"error":@"Locked"} fd:fd];return;
+        }
         dispatch_async(self.maintenanceQueue,^{@autoreleasepool{
             double timeout=MIN(MAX([request[@"timeout"] doubleValue],30),1200)+15;
-            NSDictionary *reply=[self maintExchange:request timeout:timeout];
+            if(IntegrationsLocked() || ![epoch isEqual:IntegrationEpoch()]){
+                [self reply:@{@"error":@"Revoked"} fd:fd];return;
+            }
+            NSDictionary *reply=nil;
+            if(!self.maintenanceV2){
+                NSDictionary *hello=[self maintExchange:@{@"hello":@YES} timeout:timeout];
+                self.maintenanceV2=[hello[@"hello"]isEqual:@YES] && [hello[@"protocol"]isEqual:@2];
+            }
+            if(!self.maintenanceV2 || (request[@"protocol"] && ![request[@"protocol"]isEqual:@2]))
+                reply=@{@"error":@"Incompatible Guest. Upgrade maintenance with previous host."};
+            else if(!IntegrationsLocked() && [epoch isEqual:IntegrationEpoch()])
+                reply=[self maintExchange:request timeout:timeout];
+            if(IntegrationsLocked() || ![epoch isEqual:IntegrationEpoch()])reply=@{@"error":@"Revoked"};
             if(!reply)reply=@{@"error":@"Guest maintenance timed out; guest may still be booting"};
+            // Builder frames have their own job-level audit. No arguments or output enter the audit.
+            if(![request[@"channel"]isEqual:@"builder"] && !request[@"host_epoch"]){
+                BOOL ok=[reply[@"exit_code"]isEqual:@0];
+                AuditEvent(@"maintenance",ok?@"ok":@"failed",ok?@"none":@"unavailable");
+            }
             NSMutableData *payload=[[NSJSONSerialization dataWithJSONObject:reply options:0 error:NULL] mutableCopy]?:[NSMutableData data];
             [payload appendBytes:"\n" length:1];
             WriteAll(fd,payload.bytes,payload.length);close(fd);
@@ -499,11 +511,15 @@ static void Relay(int a,int b) {
     [self drainMaintStale];
     self.maintSeq+=1;NSNumber *seq=@(self.maintSeq);
     NSMutableDictionary *body=[request isKindOfClass:NSDictionary.class]?[request mutableCopy]:[NSMutableDictionary dictionary];
-    body[@"id"]=seq;
+    body[@"id"]=seq;body[@"protocol"]=@2;
     NSData *payload=[NSJSONSerialization dataWithJSONObject:body options:0 error:NULL];
     int inFd=self.maintIn.fileHandleForWriting.fileDescriptor;
     if(!payload||!WriteAll(inFd,payload.bytes,payload.length)||!WriteAll(inFd,"\n",1))return nil;
     NSDictionary *reply=[self maintReadReply:seq until:[NSDate dateWithTimeIntervalSinceNow:timeout]];
+    if(![reply[@"protocol"]isEqual:@2]){
+        self.maintenanceV2=NO;
+        if(reply)return @{@"error":@"Incompatible Guest. Upgrade maintenance with previous host."};
+    }
     if(reply)return reply;
     // Ignore late replies by ID in the next exchange, without blocking the queue.
     return nil;
@@ -528,7 +544,7 @@ static void Relay(int a,int b) {
 - (void)applicationDidFinishLaunching:(NSNotification*)note {
     ((WorkspaceApplication*)NSApp).inputRouter=self;
     self.commandShortcutKeys=[NSMutableIndexSet new];
-    [[NSUserDefaults standardUserDefaults]registerDefaults:@{@"WorkspaceAutomaticClipboardSharing":@NO,@"WorkspaceWheelMultiplier":@1,@"WorkspaceCorrectTrackpadDirection":@YES}];
+    [[NSUserDefaults standardUserDefaults]registerDefaults:@{@"WorkspaceWheelMultiplier":@1,@"WorkspaceCorrectTrackpadDirection":@YES}];
     NSUserDefaults *inputDefaults=NSUserDefaults.standardUserDefaults;
     if([inputDefaults integerForKey:@"WorkspaceInputRouterVersion"]<1){
         [inputDefaults setBool:YES forKey:@"WorkspaceCorrectTrackpadDirection"];
@@ -558,19 +574,18 @@ static void Relay(int a,int b) {
     self.maintIn=[NSPipe pipe];self.maintOut=[NSPipe pipe];
     VZVirtioConsoleDeviceConfiguration *console=[[VZVirtioConsoleDeviceConfiguration alloc]init];
     console.ports[0]=[self port:@"workspace.maint" input:self.maintIn output:self.maintOut];
-    VZVirtioConsolePortConfiguration *clipboard=[[VZVirtioConsolePortConfiguration alloc]init];clipboard.name=VZSpiceAgentPortAttachment.spiceAgentPortName;clipboard.isConsole=NO;
-    VZSpiceAgentPortAttachment *clipboardAttachment=[[VZSpiceAgentPortAttachment alloc]init];clipboardAttachment.sharesClipboard=[[NSUserDefaults standardUserDefaults]boolForKey:@"WorkspaceAutomaticClipboardSharing"];clipboard.attachment=clipboardAttachment;
+    self.controls=[WorkspacePanel new];
+    console.ports[1]=[self port:@"org.workspacevm.clipboard.v2" input:self.controls.tx output:self.controls.rx];
     self.inputPortIn=[NSPipe pipe];self.inputPortOut=[NSPipe pipe];
     console.ports[2]=[self port:@"org.workspacevm.input" input:self.inputPortIn output:self.inputPortOut];
-    console.ports[1]=clipboard;cfg.consoleDevices=@[console];
+    cfg.consoleDevices=@[console];
     [self startInputChannel];
     VZVirtioGraphicsDeviceConfiguration *gfx=[[VZVirtioGraphicsDeviceConfiguration alloc]init];gfx.scanouts=@[[[VZVirtioGraphicsScanoutConfiguration alloc]initWithWidthInPixels:1440 heightInPixels:900]];cfg.graphicsDevices=@[gfx];
     cfg.keyboards=@[[[VZUSBKeyboardConfiguration alloc]init]];cfg.pointingDevices=@[[[VZUSBScreenCoordinatePointingDeviceConfiguration alloc]init]];
     if(![cfg validateWithError:&error]){Log(error.localizedDescription);exit(2);}
     self.maintenanceQueue=dispatch_queue_create("org.workspacevm.maintenance",DISPATCH_QUEUE_SERIAL);
     self.vm=[[VZVirtualMachine alloc]initWithConfiguration:cfg];self.vm.delegate=self;
-    self.clipboardPort=((VZVirtioConsoleDevice*)self.vm.consoleDevices.firstObject).ports[1];
-    if(![[NSUserDefaults standardUserDefaults]boolForKey:@"WorkspaceAutomaticClipboardSharing"])self.clipboardPort.attachment=nil;
+    if(!self.headless)[self.controls start];
     self.listener=[VZVirtioSocketListener new];self.listener.delegate=self;
     [(VZVirtioSocketDevice*)self.vm.socketDevices.firstObject setSocketListener:self.listener forPort:18791];
     self.window=[[NSWindow alloc]initWithContentRect:NSMakeRect(60,60,1152,720) styleMask:(NSWindowStyleMaskTitled|NSWindowStyleMaskClosable|NSWindowStyleMaskMiniaturizable|NSWindowStyleMaskResizable) backing:NSBackingStoreBuffered defer:NO];self.window.title=@"Workspace VM";self.window.delegate=self;self.window.acceptsMouseMovedEvents=YES;
@@ -578,6 +593,9 @@ static void Relay(int a,int b) {
     view.caretMoveHandler=^(NSInteger move, void (^done)(void)){[weakHost moveGuestCaret:move completion:done];};view.copyHandler=^{[weakHost copyGuestClipboard:nil];};view.pasteHandler=^{[weakHost pasteGuestClipboard:nil];};view.controlShortcutHandler=^(NSString *key,BOOL shifted){[weakHost sendGuestShortcut:key shifted:shifted];};view.autoresizingMask=NSViewWidthSizable|NSViewHeightSizable;view.virtualMachine=self.vm;view.capturesSystemKeys=NO;self.window.contentView=view;[self.window makeFirstResponder:view];
     [self installNetworkStatus];
     NSMenu *bar=[NSMenu new];NSMenuItem *menuItem=[NSMenuItem new];[bar addItem:menuItem];NSMenu *appMenu=[NSMenu new];
+    NSMenuItem *panel=[appMenu addItemWithTitle:@"Claude 工作环境与权限…" action:@selector(show:) keyEquivalent:@""];panel.target=self.controls;
+    NSMenuItem *panic=[appMenu addItemWithTitle:@"紧急关闭全部宿主机集成" action:@selector(panic:) keyEquivalent:@""];panic.target=self.controls;
+    [appMenu addItem:NSMenuItem.separatorItem];
     NSMenuItem *pause=[appMenu addItemWithTitle:@"暂停 Workspace 联网" action:@selector(changeChannel:) keyEquivalent:@""];pause.tag=1;pause.target=self;
     NSMenuItem *resume=[appMenu addItemWithTitle:@"恢复 Workspace 专用联网" action:@selector(changeChannel:) keyEquivalent:@""];resume.tag=2;resume.target=self;
     [appMenu addItem:NSMenuItem.separatorItem];[appMenu addItemWithTitle:@"退出 Workspace Browser" action:@selector(terminate:) keyEquivalent:@"q"];menuItem.submenu=appMenu;NSApp.mainMenu=bar;
@@ -598,7 +616,7 @@ static void Relay(int a,int b) {
     NSMenuItem *inputItem=[[NSMenuItem alloc]initWithTitle:@"输入" action:NULL keyEquivalent:@""];[bar addItem:inputItem];NSMenu *inputMenu=[[NSMenu alloc]initWithTitle:@"输入"];inputItem.submenu=inputMenu;
     NSMenuItem *copy=[inputMenu addItemWithTitle:@"复制虚拟机中的选中内容" action:@selector(copyGuestClipboard:) keyEquivalent:@""];copy.target=self;
     NSMenuItem *paste=[inputMenu addItemWithTitle:@"粘贴到虚拟机" action:@selector(pasteGuestClipboard:) keyEquivalent:@""];paste.target=self;
-    NSMenuItem *sharing=[inputMenu addItemWithTitle:@"自动共享剪贴板（文本和图片）" action:@selector(toggleClipboardSharing:) keyEquivalent:@""];sharing.target=self;sharing.state=[self clipboardSharingActive]?NSControlStateValueOn:NSControlStateValueOff;
+    NSMenuItem *sharing=[inputMenu addItemWithTitle:@"剪贴板方向与权限…" action:@selector(show:) keyEquivalent:@""];sharing.target=self.controls;
     NSMenuItem *check=[inputMenu addItemWithTitle:@"打开输入检查页" action:@selector(openInputCheck:) keyEquivalent:@""];check.target=self;
     [inputMenu addItem:NSMenuItem.separatorItem];NSMenuItem *keypad=[inputMenu addItemWithTitle:@"恢复数字小键盘" action:@selector(restoreKeypad:) keyEquivalent:@""];keypad.target=self;
     NSMenuItem *trackpad=[inputMenu addItemWithTitle:@"触控板滚动方向与 Mac 一致" action:@selector(toggleTrackpadDirection:) keyEquivalent:@""];trackpad.target=self;trackpad.state=view.correctTrackpadDirection?NSControlStateValueOn:NSControlStateValueOff;

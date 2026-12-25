@@ -16,14 +16,12 @@ def build(base):
     def add(path, data, mode=0o644):
         content[path] = (data.encode() if isinstance(data, str) else data, mode)
     for name in ['workspace-socket-proxy.py', 'workspace-console-maintenance.py', 'workspace-guest-check.py',
-                 'workspace-input-channel.py', 'workspace-ssh-guest.py', 'install-applications.py', 'install-1password.py']:
+                 'workspace-care.py', 'workspace-clipboard.py', 'workspace-input-channel.py', 'workspace-ssh-guest.py', 'install-applications.py', 'install-1password.py']:
         add('/usr/local/lib/' + name, (REPO / 'src/guest' / name).read_bytes(), 0o700 if 'maintenance' in name else 0o755)
     for path in sorted((REPO / 'src/guest/bin').iterdir()):
         add('/usr/local/bin/' + path.name, path.read_bytes(), 0o755)
     for name in ['workspace-input-channel.service', 'workspace-clipboard-agent.service', 'workspace-ssh-agent.service']:
         add('/etc/systemd/system/' + name, (REPO / 'src/guest/systemd' / name).read_bytes())
-    add('/etc/systemd/system/spice-vdagentd.service.d/workspace.conf', (REPO / 'src/guest/systemd/workspace-spice-daemon.conf').read_bytes())
-    add('/etc/systemd/system/spice-vdagentd.socket.d/workspace.conf', (REPO / 'src/guest/systemd/workspace-spice-socket.conf').read_bytes())
     add('/etc/systemd/system/workspace-proxy.service', '''[Unit]
 Description=Workspace fixed virtual-socket proxy
 After=local-fs.target systemd-modules-load.service

@@ -158,9 +158,12 @@ class SSHTests(unittest.TestCase):
             pub = p / 'key.pub'
             pub.write_text('ssh-ed25519 ' + base64.b64encode(key).decode() + ' identity@example.invalid\n')
             f.CONFIG = p / 'config.json'
-            f.STATE = p / 'state.json'
+            base_patch = mock.patch.object(f.access, 'BASE', p)
+            base_patch.start()
+            self.addCleanup(base_patch.stop)
+            f.access.write(p/'permissions.json', dict(f.access.DEFAULT, ssh=True))
             f.CONFIG.write_text(json.dumps({'bridge_token': 'test-capability-' * 4, 'keys': [{'public_path': str(pub)}]}))
-            f.STATE.write_text('{"enabled":true}')
+            f.access.change('ssh', True)
             f.exchange = lambda body: b'\x0c' + struct.pack('!I', 1) + f.string(key) + f.string(b'private-comment') if body == b'\x0b' else b'\x0e' + f.string(b'signature')
             self.assertNotIn(b'private-comment', f.process(b'\x0b'))
             self.assertIn(b'Workspace key 1', f.process(b'\x0b'))
@@ -174,8 +177,16 @@ class SSHTests(unittest.TestCase):
                 self.assertEqual(f.process(bytes([op]) + b'payload'), b'\x05')
             for headers in [[], ['X-Workspace-Agent-Token: wrong'], ['X-Workspace-Agent-Token: ' + 'test-capability-' * 4] * 2]:
                 with self.assertRaises(PermissionError):
-                    f.authorize_http(['CONNECT workspace-agent.invalid:22 HTTP/1.1'] + headers)
-            f.STATE.write_text('{"enabled":false}')
+                    f.authorize_http(['CONNECT workspace-agent.invalid:22 HTTP/1.1', 'X-Workspace-Protocol: 2'] + headers)
+            token = 'X-Workspace-Agent-Token: ' + 'test-capability-' * 4
+            with self.assertRaises(PermissionError):
+                f.authorize_http(['CONNECT', token])
+            ticket = f.authorize_http(['CONNECT', 'X-Workspace-Protocol: 2', token])
+            self.assertTrue(ticket)
+            f.access.change('ssh', True)
+            with self.assertRaises(PermissionError):
+                f.process(b'\x0b', ticket)
+            f.access.change('ssh', False)
             with self.assertRaises(PermissionError):
                 f.process(b'\x0b')
 

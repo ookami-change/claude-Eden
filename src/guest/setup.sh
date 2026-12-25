@@ -18,7 +18,7 @@ apt-get -o APT::Update::Error-Mode=any -o DPkg::Lock::Timeout=300 update
 apt-get -o DPkg::Lock::Timeout=300 install -y --no-install-recommends \
   xserver-xorg-core xserver-xorg-input-libinput xserver-xorg-video-fbdev \
   lightdm lightdm-gtk-greeter openbox dbus-x11 xterm x11-xserver-utils \
-  spice-vdagent gnome-keyring seahorse libsecret-tools \
+  python3-gi gir1.2-gtk-3.0 gnome-keyring seahorse libsecret-tools \
   curl ca-certificates gnupg openssh-client git locales fonts-dejavu-core fonts-wqy-zenhei \
   libxtst6 libx11-xcb1 libgtk-3-0t64 libnss3 xfce4-terminal
 locale-gen en_SG.UTF-8
@@ -49,7 +49,7 @@ After=apparmor.service
 [Service]
 ExecStartPre=/usr/bin/timeout 90 /usr/local/sbin/workspace-wait-for-clock
 EOF
-mkdir -p /home/browser/.config/openbox /home/browser/Workspace /var/empty/workspace-clipboard
+mkdir -p /home/browser/.config/openbox /home/browser/Workspace
 cp /usr/local/share/workspace/*.html /home/browser/
 cat >/home/browser/.config/openbox/autostart <<'EOF'
 /usr/local/bin/workspace-input-setup >/dev/null 2>&1
@@ -110,7 +110,7 @@ no_proxy="localhost,127.0.0.1,::1"
 NO_PROXY="localhost,127.0.0.1,::1"
 EOF
 systemctl daemon-reload
-systemctl enable --now spice-vdagentd.socket workspace-clipboard-agent.service workspace-input-channel.service
+systemctl enable --now workspace-clipboard-agent.service workspace-input-channel.service
 systemctl enable lightdm
 systemctl unmask apt-daily.timer apt-daily-upgrade.timer
 systemctl start apt-daily.timer apt-daily-upgrade.timer || true

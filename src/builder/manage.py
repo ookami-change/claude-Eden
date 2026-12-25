@@ -13,8 +13,8 @@ import sys
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from broker import CLIENT, ROOT, guest
-from snapshot import check, load, prepare, publish
+from broker import CLIENT, ROOT, guest, access
+from snapshot import check, load, prepare, publish, select_project
 
 LABEL = 'org.workspacevm.offline-builder'
 DOMAIN = f'gui/{os.getuid()}'
@@ -60,6 +60,7 @@ def start():
     runtime.mkdir(mode=0o700, exist_ok=True)
     for name in ('broker.py', 'endpoint.py', 'worker.py', 'snapshot.py', 'probe.py', 'offline.sb', 'ssh.sb'):
         publish(runtime/name, (HERE/name).read_bytes())
+    publish(runtime/'access.py', (HERE.parent/'host/access.py').read_bytes())
     PLIST.parent.mkdir(parents=True, exist_ok=True)
     cfg = dict(Label=LABEL, ProgramArguments=[sys.executable, '-IB', str(runtime/'broker.py')],
                KeepAlive=True, RunAtLoad=True, Umask=0o077, ThrottleInterval=30,
@@ -77,14 +78,21 @@ def main():
     pin.add_argument('--commit', required=True)
     pin.add_argument('--assets', type=Path)
     pin.add_argument('--developer', type=Path)
-    for cmd in ('pair', 'start', 'stop', 'status'):
+    commands.add_parser('select').add_argument('name')
+    for cmd in ('self-test', 'pair', 'start', 'stop', 'status'):
         commands.add_parser(cmd)
     args = parser.parse_args()
     os.umask(0o077)
     check(sys.platform == 'darwin' and os.getuid() != 0, 'Run as the signed-in Mac user')
+    if args.action == 'self-test':
+        from worker import self_test
+        developer = subprocess.check_output(['/usr/bin/xcode-select', '-p'], text=True).strip()
+        print(json.dumps(self_test(developer)))
+        return
     loaded = subprocess.run(['/bin/launchctl', 'print', DOMAIN+'/'+LABEL], capture_output=True).returncode == 0
     if args.action == 'status':
         print('loaded' if loaded else 'stopped')
+        print('projects:', *sorted(p.stem for p in (ROOT/'projects').glob('*.json')))
         if (ROOT/'snapshot.json').exists():
             key, data = load(ROOT)
             print(data['profile']['name'], data['commit'])
@@ -93,6 +101,7 @@ def main():
                 print(result.read_text().strip())
         return
     if args.action == 'stop':
+        access.change('build', False)
         if loaded:
             subprocess.run(['/bin/launchctl', 'bootout', DOMAIN+'/'+LABEL], check=True)
         PLIST.unlink(missing_ok=True)
@@ -103,8 +112,12 @@ def main():
           and not ROOT.stat().st_mode & 0o077, 'Unsafe builder directory')
     with (ROOT/'service.lock').open('a') as guard:
         fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        if args.action == 'prepare':
-            profile = json.loads(args.profile.read_text())
+        if args.action in ('select', 'prepare', 'start'):
+            access.change('build', False)
+        if args.action == 'select':
+            print(select_project(ROOT, args.name))
+        elif args.action == 'prepare':
+            profile = json.loads(args.profile.read_text(), object_pairs_hook=access.unique)
             check(not profile['assets'] or args.assets, 'Specify the verified asset directory')
             developer = args.developer or Path(subprocess.check_output(
                 ['/usr/bin/xcode-select', '-p'], text=True).strip())

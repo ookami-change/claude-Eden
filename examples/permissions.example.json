@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "ssh": false,
+  "tasks": [],
+  "clipboard": "off",
+  "cleanup": false,
+  "templates": false,
+  "extension": false
+}

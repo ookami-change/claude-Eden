@@ -108,7 +108,7 @@ def exchange(ticket, offset, encoded, done):
             return
     with (ROOT/'tx').open('rb') as stream:
         stream.seek(int(offset))
-        print(json.dumps([current, base64.b64encode(stream.read(8192)).decode()]))
+        print(json.dumps([2, current, base64.b64encode(stream.read(8192)).decode()]))
 
 
 def request(command):

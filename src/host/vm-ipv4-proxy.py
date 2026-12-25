@@ -185,10 +185,10 @@ class Gateway(socketserver.BaseRequestHandler):
                     if target == 'workspace-agent.invalid:22':
                         if initial:
                             raise ValueError('Pipelined agent messages are not accepted')
-                        _agent_filter.authorize_http(lines)
+                        ticket = _agent_filter.authorize_http(lines)
                         self.request.sendall(b'HTTP/1.1 200 Connection established\r\n\r\n')
                         connected = True
-                        _agent_filter.serve(self.request)
+                        _agent_filter.serve(self.request, ticket)
                         return
                     remote = upstream(uri.hostname, uri.port or 443)
                     self.request.sendall(b'HTTP/1.1 200 Connection established\r\n\r\n')

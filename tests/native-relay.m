@@ -23,6 +23,13 @@ static void measure(int step) {
 int main(void) {
     @autoreleasepool {
         alarm(60);
+        assert(ClipAllows(@"in",@"in") && !ClipAllows(@"in",@"out"));
+        assert(ClipAllows(@"out",@"out") && !ClipAllows(@"out",@"in"));
+        assert(!ClipAllows(@"off",@"in") && ClipAllows(@"both",@"out") && ClipAllows(@"both",@"in"));
+        for(NSString *secret in @[@"Authorization: Bearer example", @"token=example", @"sk-abcdefghijkl", @"PASSWORD: test"])
+            assert(!ClipSafe(@"text",[secret dataUsingEncoding:NSUTF8StringEncoding]));
+        assert(ClipSafe(@"text",[@"hello" dataUsingEncoding:NSUTF8StringEncoding]));
+        assert(!ClipSafe(@"png",[@"hello" dataUsingEncoding:NSUTF8StringEncoding]));
         signal(SIGPIPE, SIG_IGN);
         char path[PROC_PIDPATHINFO_MAXSIZE];
         assert(proc_pidpath(getpid(), path, sizeof(path)) > 0);

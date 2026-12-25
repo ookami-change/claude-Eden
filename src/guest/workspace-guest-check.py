@@ -7,16 +7,26 @@ from pathlib import Path
 import socket
 import subprocess
 import time
+import sys
 
 def run(argv):
-    process = subprocess.run(argv, capture_output=True, text=True, timeout=30)
+    process = subprocess.run(argv, capture_output=True, text=True, timeout=30, env={'PATH':'/usr/bin:/bin'})
     return {'exit_code': process.returncode, 'stdout': process.stdout.strip(), 'stderr': process.stderr.strip()[:500]}
+
+SUMMARY = sys.argv[1:] == ['--summary']
+if SUMMARY and sorted(p.name for p in Path('/sys/class/net').iterdir()) != ['lo']:
+    print(json.dumps({'interfaces': False}))
+    sys.exit(0)
+
 
 def direct(family, kind, address, port, payload):
     try:
         with socket.socket(family, kind) as sock:
             sock.settimeout(3)
             sock.connect((address, port))
+            if SUMMARY and (kind == socket.SOCK_STREAM or address != '127.0.0.1'):
+                # Even a successful route selection is unexpected. Do not send any external payload.
+                return {'blocked': False}
             sock.sendall(payload)
             response = sock.recv(4096)
         return {'blocked': False, 'received_bytes': len(response)}
@@ -47,7 +57,7 @@ report = {
 
 def fetch(url, socks=False):
     proxy = ['--socks5-hostname', '127.0.0.1:18791'] if socks else ['--proxy', 'http://127.0.0.1:18791']
-    return run(['/usr/bin/curl', '--silent', '--show-error', '--fail', *proxy, '--noproxy', '', '--connect-timeout', '5', '--max-time', '20', url])
+    return run(['/usr/bin/curl', '-q', '--user-agent', 'WorkspaceCheck', '--silent', '--show-error', '--fail', *proxy, '--noproxy', '', '--connect-timeout', '5', '--max-time', '20', url])
 
 cf = fetch('https://www.cloudflare.com/cdn-cgi/trace')
 country = fetch('https://api.country.is/')
@@ -78,4 +88,40 @@ for port in [53, 7897, 17890, 18792]:
         report['other_vsock_ports'][str(port)] = {'blocked':True,'errno':exc.errno}
 report['network_boundary_passed'] &= all(value['blocked'] and value.get('errno') not in [errno.EPERM, errno.EACCES] for value in report['other_vsock_ports'].values())
 report['exit_proxy_passed'] = report['proxy']['same_exit'] and all(report['proxy'].get(k) == expected_country for k in ['cloudflare_country','country_is','socks_country'])
-print(json.dumps(report, ensure_ascii=False, indent=2))
+def rejected(target):
+    try:
+        with socket.create_connection(('127.0.0.1', 18791), timeout=5) as sock:
+            sock.sendall(('CONNECT '+target+' HTTP/1.1\r\nHost: '+target+'\r\n\r\n').encode())
+            return sock.makefile('rb').readline(128).startswith(b'HTTP/1.1 502 ')
+    except OSError:
+        return None
+
+
+if SUMMARY:
+    checks = {}
+    for label, fields in [('direct', ['direct_tcp4', 'direct_tcp6', 'direct_udp443']),
+                          ('dns', ['direct_dns4', 'direct_dns6']),
+                          ('host', ['other_host_proxy4', 'other_host_proxy6', 'private_udp_port'])]:
+        values = [report[k] for k in fields]
+        if label == 'host':
+            values += list(report['other_vsock_ports'].values())
+        expected_errors = (errno.ENETUNREACH, errno.EHOSTUNREACH, errno.EAFNOSUPPORT)
+        if label == 'host':
+            expected_errors = (errno.ECONNREFUSED, errno.ECONNRESET)
+        checks[label] = (False if not all(v['blocked'] for v in values) else
+                         True if all(v.get('errno') in expected_errors for v in values)
+                         else None)
+    checks['interfaces'] = report['interfaces'] == ['lo']
+    checks['exit'] = (report['exit_proxy_passed'] if not any(
+        x['exit_code'] for x in (cf, country, socks)) else None)
+    checks['private'] = rejected('192.168.255.254:443')
+    checks['loopback'] = rejected('127.0.0.1:18792')
+    if checks['exit'] is None:
+        for key in ('private', 'loopback'):
+            if checks[key]:
+                checks[key] = None
+    # Ephemeral comparison inside the host helper only. Neither field enters UI or audit.
+    checks.update(country=expected_country, fingerprint=report['proxy']['exit_ip_sha256'])
+    print(json.dumps(checks))
+else:
+    print(json.dumps(report, ensure_ascii=False, indent=2))

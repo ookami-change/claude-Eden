@@ -96,6 +96,9 @@ def prepare(root, repo, revision, profile, assets, developer):
             stage.rename(target)
         # Idempotent preparation must not silently reapprove a modified cache.
         check(all(digest(target/n) == sha for n, sha in manifest.items()), 'Snapshot damaged')
+        catalog = root/'projects'
+        catalog.mkdir(mode=0o700, exist_ok=True)
+        publish(catalog/(profile['name']+'.json'), data)
         publish(root/'snapshot.json', data)
         return key
 
@@ -119,3 +122,21 @@ def materialize(root, key, lock, work):
         copied.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, copied)
         check(digest(copied) == expected, 'Snapshot drift')
+
+
+def select_project(root, name):
+    check(isinstance(name, str) and re.fullmatch('[a-z][a-z0-9-]{0,39}', name), 'Invalid task')
+    path = root/'projects'/(name+'.json')
+    check(path.resolve() == path, 'Unexpected project link')
+    raw = path.read_bytes()
+    lock = json.loads(raw)
+    validate(lock['profile'])
+    check(lock['profile']['name'] == name, 'Wrong task')
+    key = hashlib.sha256(raw).hexdigest()
+    check(set(lock['files']) == set(lock['profile']['files']) | set(lock['profile']['assets']),
+          'Bad manifest')
+    for file, expected in lock['files'].items():
+        source = root/key/file
+        check(source.resolve() == source and digest(source) == expected, 'Snapshot drift')
+    publish(root/'snapshot.json', raw)
+    return key

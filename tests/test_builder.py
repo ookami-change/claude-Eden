@@ -20,6 +20,11 @@ class Fixture(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory(dir='/private/tmp' if sys.platform == 'darwin' else None)
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name).resolve()
+        base = patch.object(broker.access, 'BASE', self.root)
+        base.start()
+        self.addCleanup(base.stop)
+        broker.access.write(self.root/'permissions.json', dict(broker.access.DEFAULT, tasks=['hello']))
+        broker.access.change('build', True)
         self.repo = self.root/'repo'
         self.developer = self.root/'Developer'
         (self.developer/'usr/bin').mkdir(parents=True)

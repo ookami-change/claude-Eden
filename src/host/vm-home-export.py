@@ -21,6 +21,9 @@ from urllib.parse import quote, unquote
 from xml.sax.saxutils import escape
 
 import vmctl
+import access
+
+EPOCH = None
 
 HOST = '127.0.0.1'
 PORT = int(os.environ.get('VM_HOME_PORT', '18793'))
@@ -78,6 +81,7 @@ else:
 
 
 def guest(op, rel, offset=0, length=0):
+    access.require(not access.locked() and access.generation() == EPOCH, 'locked')
     key = (op, rel, offset, length)
     now = datetime.now(timezone.utc).timestamp()
     cached = CACHE.get(key)
@@ -246,6 +250,8 @@ class Handler(BaseHTTPRequestHandler):
             raw = base64.b64decode(data.get('data') or '')
             if not raw:
                 break
+            if access.locked() or access.generation() != EPOCH:
+                break
             self.wfile.write(raw)
             offset += len(raw)
             remaining -= len(raw)
@@ -261,12 +267,20 @@ def mount_local():
 
 
 def main():
+    global EPOCH
+    EPOCH = access.generation()
+    access.require(not access.locked(), 'locked')
+    access.audit('export', 'started')
     httpd = ThreadingHTTPServer((HOST, PORT), Handler)
     worker = threading.Thread(target=httpd.serve_forever, daemon=True)
     worker.start()
     mount_local()
     print(json.dumps({'mounted': str(MOUNT), 'guest': GUEST_ROOT, 'read_only': True}), flush=True)
-    threading.Event().wait()
+    while not access.locked() and EPOCH == access.generation():
+        threading.Event().wait(.25)
+    httpd.shutdown()
+    httpd.server_close()
+    CACHE.clear()
 
 
 if __name__ == '__main__':

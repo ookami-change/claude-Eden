@@ -32,11 +32,13 @@ flowchart LR
 | --- | --- | --- |
 | `workspace.maint` | 时钟同步、安装、检查和可选构建帧轮询，请求与回复按编号对应 | 宿主机当前 UID → Guest root；属于可信管理面 |
 | `org.workspacevm.input` | 中文提交、快捷键、高精度滚动 | 打开设备后降到 browser，保留受限文件描述符 |
-| SPICE agent | 可选文字/图片共享 | Guest 普通用户；默认不连接共享剪贴板 |
+| `org.workspacevm.clipboard.v2` | 方向受限的文字和 PNG 共享 | 打开设备后降权，双端检查方向、会话和敏感文本，默认关闭 |
 | SSH capability | 列出选定公钥、请求签名 | 必须持有随机 capability；拒绝修改 agent、未知密钥和 provider 扩展 |
 | 独立构建 SSH | 虚拟机请求固定构建任务或查状态，使用单独的密钥对 | Mac 主动轮询，Guest 普通用户负责传输，Mac 沙箱只接受指定操作 |
 
 暂停网络不会关闭这些本地管理与输入通道。自动剪贴板、SSH 签名与[宿主机离线构建](offline-builder.md)分别控制。构建端点不占用网络出口的 Virtio socket，不向 Guest 提供维护控制套接字。
+
+宿主机权限由[独立权限文件、运行授权和持久锁](controls.md)共同决定。维护通道在执行前协商 v2，命令仍由受信宿主机提供。面板用固定操作调用 Guest。宿主机不执行 Guest 指定的程序。
 
 ## 只读查看 Guest 家目录
 

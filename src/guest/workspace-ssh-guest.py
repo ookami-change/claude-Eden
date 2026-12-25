@@ -23,7 +23,7 @@ class Agent(socketserver.BaseRequestHandler):
         try:
             with socket.create_connection(('127.0.0.1',18791),timeout=10) as remote:
                 token=Path('/etc/workspace-ssh-token').read_text().strip()
-                remote.sendall(('CONNECT workspace-agent.invalid:22 HTTP/1.1\r\nHost: workspace-agent.invalid:22\r\nX-Workspace-Agent-Token: '+token+'\r\n\r\n').encode('ascii'))
+                remote.sendall(('CONNECT workspace-agent.invalid:22 HTTP/1.1\r\nHost: workspace-agent.invalid:22\r\nX-Workspace-Protocol: 2\r\nX-Workspace-Agent-Token: '+token+'\r\n\r\n').encode('ascii'))
                 response=b''
                 while not response.endswith(b'\r\n\r\n'):
                     if len(response)>1024:raise ValueError('Invalid bridge response')

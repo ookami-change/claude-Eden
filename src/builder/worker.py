@@ -5,13 +5,18 @@ import shutil
 import signal
 import subprocess
 import tempfile
+import time
+import socket
+import json
+import errno
 
 from snapshot import check, digest, materialize
 
 HERE = Path(__file__).resolve().parent
 
 
-def run_offline(work, developer, log, *args, capture=False):
+def run_offline(work, developer, log, *args, capture=False, authorised=None):
+    check(authorised is None or authorised(), 'Revoked')
     tools = developer + '/Toolchains/XcodeDefault.xctoolchain/usr/bin'
     env = dict(PATH=f'{tools}:/usr/bin:/bin', HOME=str(work), TMPDIR=str(work),
                LANG='en_US.UTF-8', DEVELOPER_DIR=developer)
@@ -20,7 +25,15 @@ def run_offline(work, developer, log, *args, capture=False):
     with subprocess.Popen(cmd, env=env, cwd=work, stdin=subprocess.DEVNULL, start_new_session=True,
                           stdout=subprocess.PIPE if capture else log, stderr=subprocess.STDOUT) as proc:
         try:
-            output, _ = proc.communicate(timeout=300)
+            end = time.monotonic()+300
+            while True:
+                check(authorised is None or authorised(), 'Revoked')
+                try:
+                    output, _ = proc.communicate(timeout=.2)
+                    break
+                except subprocess.TimeoutExpired:
+                    if time.monotonic() >= end:
+                        raise
         finally:
             # Do not leave recipe helpers running during artifact checks.
             try:
@@ -31,7 +44,32 @@ def run_offline(work, developer, log, *args, capture=False):
         return output
 
 
-def build(root, key, lock, control):
+def self_test(developer):
+    # Both canaries live outside WORK. Never touch an actual VM socket or snapshot.
+    with tempfile.TemporaryDirectory(dir='/private/tmp') as tmp, socket.socket(socket.AF_UNIX) as sock:
+        folder = Path(tmp).resolve()
+        work = folder/'work'
+        work.mkdir()
+        shutil.copyfile(HERE/'probe.py', work/'probe.py')
+        (folder/'file').write_bytes(b'test')
+        sock.bind(str(folder/'socket'))
+        sock.listen()
+        result = run_offline(work, str(developer), subprocess.DEVNULL, '/usr/bin/python3', '-IB',
+                             'probe.py', folder/'file', folder/'socket', capture=True)
+        return verify_probes(result)
+
+
+def verify_probes(result):
+    rows = [json.loads(line) for line in result.splitlines()]
+    expected = {'loopback', 'loopback6', 'private', 'testnet', 'dns_udp', 'udp6',
+                'host_socket', 'host_file', 'bind'}
+    check(len(rows) == 2 and all(set(r) == expected and all(
+        type(v) is int and v in (errno.EPERM, errno.EACCES) for v in r.values()) for r in rows),
+        'Incomplete probes')
+    return {'parent': 'passed', 'child': 'passed'}
+
+
+def build(root, key, lock, control, authorised=None):
     profile = lock['profile']
     with tempfile.TemporaryDirectory(dir='/private/tmp', prefix='workspace-job-') as d, \
             (root/'latest.log').open('wb') as log:
@@ -41,7 +79,7 @@ def build(root, key, lock, control):
         shutil.copyfile(HERE/'probe.py', work/'probe.py')
 
         def run(*args, **opts):
-            return run_offline(work, lock['developer'], log, *args, **opts)
+            return run_offline(work, lock['developer'], log, *args, authorised=authorised, **opts)
 
         run('/usr/bin/python3', '-IB', 'probe.py', root/'snapshot.json', control)
         run('/bin/sh', profile['recipe'])
@@ -73,6 +111,9 @@ def build(root, key, lock, control):
         copied = Path(out.name)
         checksum = digest(copied)
         check(digest(archive) == checksum, 'Copy mismatch')
+        if authorised is not None and not authorised():
+            copied.unlink()
+            raise ValueError('Revoked')
         copied.replace(outdir/name)
         return dict(state='success', commit=lock['commit'], artifact=name, sha256=checksum,
                     bytes=archive.stat().st_size, network='denied', signature='adhoc-verified')

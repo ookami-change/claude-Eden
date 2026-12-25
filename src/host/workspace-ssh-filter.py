@@ -7,10 +7,14 @@ import os
 from pathlib import Path
 import socket
 import struct
+import sys
+import select
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import access
 
 BASE=Path.home()/'Library/Application Support/WorkspaceVM'
 CONFIG=BASE/'ssh-access.json'
-STATE=BASE/'ssh-access-state.json'
 SOCKET=BASE/'ssh.sock'
 MAX_FRAME=262144
 FAILURE=b'\x05'
@@ -41,7 +45,7 @@ def exchange(body):
 
 def selected():
     cfg=json.loads(CONFIG.read_text())
-    if json.loads(STATE.read_text()).get('enabled') is not True:raise PermissionError('SSH access is paused')
+    if not access.token('ssh'):raise PermissionError('SSH access is paused')
     rows={}
     for i,row in enumerate(cfg['keys'],1):
         fields=Path(row['public_path']).expanduser().read_text().split()
@@ -50,14 +54,24 @@ def selected():
     return rows
 
 def authorize_http(lines):
+    versions = [line.partition(':')[2].strip() for line in lines[1:]
+                if line.partition(':')[0].lower() == 'x-workspace-protocol']
+    if versions != ['2']:
+        access.audit('session', 'denied', 'incompatible')
+        raise PermissionError('Upgrade Guest SSH bridge')
     values=[line.partition(':')[2].strip() for line in lines[1:]
             if line.partition(':')[0].lower()=='x-workspace-agent-token']
     expected=json.loads(CONFIG.read_text())['bridge_token']
-    if len(values)!=1 or len(expected)<32 or not hmac.compare_digest(values[0],expected):
+    if len(values)!=1 or not values[0].isascii() or len(expected)<32 or not hmac.compare_digest(values[0],expected):
+        access.audit('session', 'denied', 'capability')
         raise PermissionError('Agent capability is required')
-    selected()
+    ticket = access.token('ssh')
+    if not ticket:
+        access.audit('session', 'denied', 'policy')
+        raise PermissionError('Disabled')
+    return ticket
 
-def process(body):
+def filtered(body):
     allowed=selected()
     if body==b'\x0b':
         response=exchange(body)
@@ -82,14 +96,40 @@ def process(body):
     # Includes add/delete, lock/unlock, PKCS#11/FIDO providers and all extensions.
     return FAILURE
 
-def serve(sock):
-    sock.settimeout(60)
+def process(body, ticket=None):
+    op = 'list' if body == b'\x0b' else 'sign'
+    start = access.token('ssh')
+    if not start or (ticket is not None and start != ticket):
+        access.audit(op, 'denied', 'policy')
+        raise PermissionError('Disabled')
     try:
-        while True:
-            n=struct.unpack('!I',exact(sock,4))[0]
-            if not 1<=n<=MAX_FRAME:return
-            request=exact(sock,n)
-            try:response=process(request)
-            except (OSError,ValueError,KeyError,IndexError,PermissionError):response=FAILURE
+        result = filtered(body)
+    except Exception:
+        access.audit(op, 'failed', 'unavailable')
+        raise
+    if access.token('ssh') != start:
+        access.audit(op, 'denied', 'cancelled')
+        return FAILURE
+    if result == FAILURE:
+        access.audit(op, 'denied', 'invalid')
+    else:
+        access.audit(op, 'ok')
+    return result
+
+
+def serve(sock, ticket):
+    sock.settimeout(2)
+    try:
+        while ticket and access.token('ssh') == ticket:
+            if not select.select([sock], [], [], .25)[0]:
+                continue
+            n = struct.unpack('!I', exact(sock, 4))[0]
+            if not 1 <= n <= MAX_FRAME:
+                access.audit('session', 'denied', 'invalid')
+                return
+            response = process(exact(sock, n), ticket)
+            if access.token('ssh') != ticket:
+                return
             sock.sendall(frame(response))
-    except (OSError,ValueError,ConnectionError):pass
+    except (OSError, ValueError, KeyError, IndexError):
+        pass

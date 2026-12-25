@@ -1,21 +1,19 @@
 [Unit]
-Description=Workspace text and image clipboard session agent
-After=lightdm.service spice-vdagentd.socket
-Requires=spice-vdagentd.socket
-ConditionPathExists=/dev/virtio-ports/com.redhat.spice.0
+Description=Workspace directional clipboard v2
+After=lightdm.service
+ConditionPathExists=/dev/virtio-ports/org.workspacevm.clipboard.v2
 
 [Service]
-User=browser
-Group=browser
-Environment=HOME=/home/browser DISPLAY=:0 XAUTHORITY=/home/browser/.Xauthority
-ExecStart=/usr/bin/spice-vdagent -x -o 0 -f /var/empty/workspace-clipboard
-Restart=on-failure
+ExecStart=/usr/bin/python3 -IB /usr/local/lib/workspace-clipboard.py
+Restart=always
 RestartSec=3
+CapabilityBoundingSet=CAP_SETUID CAP_SETGID
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=read-only
 RestrictAddressFamilies=AF_UNIX
 UMask=0077
+StandardError=null
 
 [Install]
 WantedBy=graphical.target

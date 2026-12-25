@@ -113,14 +113,14 @@ def main():
     if app.exists():
         parser.error('Output exists; remove only your previous build or choose another output')
     (app / 'Contents/MacOS').mkdir(parents=True)
-    subprocess.run(['xcrun', 'clang', '-fobjc-arc', '-fblocks', '-O2', '-Wall', '-Wextra',
+    subprocess.run(['xcrun', 'clang', '-arch', 'arm64', '-fobjc-arc', '-fblocks', '-O2', '-Wall', '-Wextra',
                     '-mmacosx-version-min=15.0', '-framework', 'Cocoa', '-framework', 'Virtualization',
                     str(REPO / 'src/macos/main.m'), '-o', str(app / 'Contents/MacOS/workspace-vm')], check=True)
     install_icon(app)
     info = {'CFBundleDisplayName': 'Workspace VM', 'CFBundleName': 'Workspace VM',
             'CFBundleIdentifier': 'org.workspacevm.browser', 'CFBundleExecutable': 'workspace-vm',
             'CFBundleIconFile': 'AppIcon', 'CFBundlePackageType': 'APPL',
-            'CFBundleShortVersionString': '0.1.0', 'CFBundleVersion': '1',
+            'CFBundleShortVersionString': '0.2.0', 'CFBundleVersion': '2',
             'LSMinimumSystemVersion': '15.0', 'NSPrincipalClass': 'WorkspaceApplication', 'NSHighResolutionCapable': True}
     (app / 'Contents/Info.plist').write_bytes(plistlib.dumps(info))
     subprocess.run(['codesign', '--force', '--sign', '-', '--entitlements', str(REPO / 'src/macos/entitlements.plist'), str(app)], check=True)

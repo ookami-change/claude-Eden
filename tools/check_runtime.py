@@ -38,11 +38,19 @@ def main():
         installed = (BASE if path.name == 'controller.py' else ROOT) / path.name
         if not installed.is_file() or installed.read_bytes() != path.read_bytes():
             mismatches.append(path.name)
+    probes = ['worker.py', 'snapshot.py', 'probe.py', 'offline.sb']
+    for name in probes:
+        if (ROOT/name).read_bytes() != (REPO/'src/builder'/name).read_bytes():
+            mismatches.append(name)
+    if runtime.get('control_version') != 2:
+        mismatches.append('native control')
     if mismatches:
         raise RuntimeError('Installed host sources differ from this checkout: ' + ', '.join(mismatches))
     expected = {}
     for path in (REPO / 'src/guest').glob('*.py'):
         expected['/usr/local/lib/' + path.name] = hashlib.sha256(path.read_bytes()).hexdigest()
+    for path in (REPO / 'src/guest/systemd').glob('*.service'):
+        expected['/etc/systemd/system/' + path.name] = hashlib.sha256(path.read_bytes()).hexdigest()
     for path in (REPO / 'src/guest/bin').iterdir():
         expected['/usr/local/bin/' + path.name] = hashlib.sha256(path.read_bytes()).hexdigest()
     expected['/etc/opt/chrome/policies/managed/workspace.json'] = hashlib.sha256((REPO / 'src/guest/policies/chrome.json').read_bytes()).hexdigest()
@@ -78,6 +86,7 @@ def main():
     if report['technical_passed']:
         paths = [BASE / name for name in ['controller.py', 'node.local.json', 'core.sb', 'gateway.sb', 'runtime/config.json', 'bin/mihomo', 'ssh-access.json']]
         paths += [ROOT / p.name for p in (REPO / 'src/host').glob('*.py') if p.name != 'controller.py']
+        paths += [ROOT/name for name in probes]
         paths += [manager.APP / 'Contents/MacOS/workspace-vm', manager.APP / 'Contents/Info.plist', ROOT / 'latest-check.json']
         candidate = {'passed': True, 'scope': 'Technical network baseline and pause/recovery; accounts remain separate',
                      'checked_at_epoch': report['checked_at_epoch'],
