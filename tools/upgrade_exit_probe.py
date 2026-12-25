@@ -12,7 +12,7 @@ def upgrade(original, release):
         start = next(n.lineno for n in functions if n.name == 'fetch')
         end = next(n.lineno for n in functions if n.name == 'verify_exit')
         names = [n.name for n in functions if start <= n.lineno < end]
-        if names not in (['fetch'], ['fetch', '_probe_request']):
+        if names not in (['fetch'], ['fetch', '_probe_request'], ['fetch', '_probe_request', '_probe_address']):
             raise ValueError('Unexpected probe layout')
         lines = text.splitlines(keepends=True)
         return ''.join(lines[:start-1]), ''.join(lines[start-1:end-1]), ''.join(lines[end-1:])

@@ -11,10 +11,11 @@ import time
 BASE = Path.home() / 'Library/Application Support/WorkspaceVM'
 ROOT = BASE / 'isolated-vm'
 RETRY_DELAYS = (1, 2)
+PROBE_DELAYS = (1, 3, 8, 15)
 active = True
 
 
-def check_bridge(controller):
+def check_local(controller):
     node = controller.validate_config()
     current = controller.state()
     pid = current.get('pid')
@@ -32,7 +33,22 @@ def check_bridge(controller):
     groups = controller.api('/proxies')['proxies']
     if live['mode'] != 'rule' or groups['WORKSPACE-EXIT']['all'] != ['fixed-exit'] or groups['WORKSPACE-EXIT']['now'] != 'fixed-exit':
         raise RuntimeError('Live SG selector changed')
-    verified = controller.verify_exit()
+    return pid, forward
+
+
+def check_bridge(controller, last=None):
+    pid, forward = check_local(controller)
+    try:
+        verified = controller.verify_exit()
+    except controller.ExitProbeTimeout:
+        # Only this monitor's last successful check can cover a transient timeout.
+        # Never write it back: the relay enforces its deadline and any revocation.
+        if (last and (last['pid'], last['forwarder_pid']) == (pid, forward)
+                and check_local(controller) == (pid, forward)
+                and json.loads((ROOT / 'bridge-lease.json').read_bytes()) == last
+                and time.time() < last['valid_until_epoch']):
+            return None
+        raise
     return {'allowed': True, 'pid': pid, 'forwarder_pid': forward, 'valid_until_epoch': time.time() + 75, 'verification': verified}
 
 
@@ -43,11 +59,18 @@ def stop(*unused):
 
 def monitor(controller):
     previous = None
+    last = None
     retries = 0
+    timeouts = 0
     while active:
         delay = None
+        timeout = False
         try:
-            status = check_bridge(controller)
+            status = check_bridge(controller, last)
+            timeout = status is None
+        except controller.ExitProbeTimeout:
+            timeout = True
+            status = {'allowed': False, 'valid_until_epoch': 0, 'reason': 'Exit probe timed out'}
         except Exception as exc:
             reason = str(exc)
             if isinstance(exc, subprocess.TimeoutExpired) and exc.cmd[0] in ('/usr/sbin/lsof', '/bin/ps'):
@@ -56,16 +79,26 @@ def monitor(controller):
                     delay = RETRY_DELAYS[retries]
                     reason += f'，{delay} 秒后重新检查'
             status = {'allowed': False, 'valid_until_epoch': 0, 'reason': reason}
-        # Revoke before waiting. Every retry starts from configuration validation.
-        status['updated_at_utc'] = datetime.now(timezone.utc).isoformat()
         if not active:
             break
-        controller.save(ROOT / 'bridge-lease.json', status)
-        key = (status['allowed'], status.get('reason'))
+        if status is not None:
+            status['updated_at_utc'] = datetime.now(timezone.utc).isoformat()
+            controller.save(ROOT / 'bridge-lease.json', status)
+            last = status if status['allowed'] else None
+        event = status if status is not None else {
+            'allowed': True, 'reason': 'Exit probe timed out; original deadline unchanged',
+            'valid_until_epoch': last['valid_until_epoch'],
+            'updated_at_utc': datetime.now(timezone.utc).isoformat()}
+        key = (event['allowed'], event.get('reason'))
         if key != previous:
-            print(json.dumps(status, ensure_ascii=False), flush=True)
+            print(json.dumps(event, ensure_ascii=False), flush=True)
             previous = key
         retries = retries + 1 if delay is not None else 0
+        if timeout:
+            delay = PROBE_DELAYS[min(timeouts, len(PROBE_DELAYS) - 1)]
+            timeouts += 1
+        else:
+            timeouts = 0
         for _ in range(delay or 30):
             if not active:
                 break

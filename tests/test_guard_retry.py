@@ -1,4 +1,5 @@
 import importlib.util
+import json
 from pathlib import Path
 import subprocess
 import tempfile
@@ -17,6 +18,7 @@ class GuardRetry(unittest.TestCase):
         self.guard.ROOT = Path(temp.name)
         (self.guard.ROOT / 'forwarder.pid').write_text('22')
         self.controller = c = Mock()
+        c.ExitProbeTimeout = type('ExitProbeTimeout', (RuntimeError,), {})
         c.state.return_value = dict(enabled=True, pid=11)
         c.api.side_effect = [{'mode': 'rule'}, {'proxies': {
             'WORKSPACE-EXIT': {'all': ['fixed-exit'], 'now': 'fixed-exit'}}}]
@@ -30,6 +32,7 @@ class GuardRetry(unittest.TestCase):
         writes = []
 
         def save(path, status):
+            path.write_text(json.dumps(status))
             writes.append((elapsed, status))
             if len(writes) == len(expected_times):
                 self.guard.stop()
@@ -40,13 +43,58 @@ class GuardRetry(unittest.TestCase):
             self.assertLess(elapsed, 100)
 
         self.controller.save.side_effect = save
-        with patch.object(subprocess, 'run', side_effect=results), patch('time.sleep', sleep), patch('builtins.print'):
+        with patch.object(subprocess, 'run', side_effect=results), patch('time.sleep', sleep), \
+                patch('time.time', side_effect=lambda: elapsed), patch('builtins.print'):
             self.guard.monitor(self.controller)
         self.assertEqual([t for t, _ in writes], expected_times)
         for _, status in writes:
             if not status['allowed']:
                 self.assertEqual(status['valid_until_epoch'], 0)
         return [s['allowed'] for _, s in writes]
+
+    def test_transient_timeout_keeps_original_lease_without_writing(self):
+        c = self.controller
+        c.verify_exit.side_effect = [{}, c.ExitProbeTimeout(), {}]
+        with patch.object(self.guard, 'check_local', return_value=(11, 22)) as check:
+            self.assertEqual(self.simulate([], [0, 31]), [True, True])
+            self.assertEqual(check.call_count, 4)
+        self.assertEqual(c.save.call_args_list[0].args[1]['valid_until_epoch'], 75)
+
+    def test_timeouts_never_extend_expiry(self):
+        c = self.controller
+        c.verify_exit.side_effect = [{}] + [c.ExitProbeTimeout()] * 8
+        with patch.object(self.guard, 'check_local', return_value=(11, 22)):
+            # Probes at 30, 31, 34, 42, 57 and 72 do not write. Relay expires at 75.
+            self.assertEqual(self.simulate([], [0, 87]), [True, False])
+
+    def test_timeout_cannot_grant_initial_access(self):
+        c = self.controller
+        c.verify_exit.side_effect = [c.ExitProbeTimeout(), c.ExitProbeTimeout(), {}]
+        with patch.object(self.guard, 'check_local', return_value=(11, 22)):
+            self.assertEqual(self.simulate([], [0, 1, 4]), [False, False, True])
+
+    def test_owner_change_during_timeout_revokes(self):
+        c = self.controller
+        c.verify_exit.side_effect = [{}, c.ExitProbeTimeout()]
+        with patch.object(self.guard, 'check_local', side_effect=[(11, 22), (11, 22), (11, 23)]):
+            self.assertEqual(self.simulate([], [0, 30]), [True, False])
+
+    def test_pause_during_timeout_cannot_be_undone(self):
+        c = self.controller
+        def probe():
+            if c.verify_exit.call_count == 1:
+                return {}
+            (self.guard.ROOT / 'bridge-lease.json').write_text('{"allowed":false}')
+            raise c.ExitProbeTimeout()
+        c.verify_exit.side_effect = probe
+        with patch.object(self.guard, 'check_local', return_value=(11, 22)):
+            self.assertEqual(self.simulate([], [0, 30]), [True, False])
+
+    def test_mismatch_after_timeout_closes_immediately(self):
+        c = self.controller
+        c.verify_exit.side_effect = [{}, c.ExitProbeTimeout(), RuntimeError('exit changed')]
+        with patch.object(self.guard, 'check_local', return_value=(11, 22)):
+            self.assertEqual(self.simulate([], [0, 31]), [True, False])
 
     def test_full_recheck_after_both_timeouts(self):
         results = [self.timeout, self.ok[0], subprocess.TimeoutExpired(['/bin/ps'], 5)] + self.ok

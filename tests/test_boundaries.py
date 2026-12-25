@@ -74,6 +74,38 @@ class ConfigTests(unittest.TestCase):
                 self.c.verify_exit()
             save.assert_not_called()
 
+    def test_partial_timeout_does_not_hide_another_failure(self):
+        c = self.c
+        for other, pin, expected in [('loc=US', None, c.ExitMismatchError),
+                                     ('loc=SG', None, c.ExitProbeTimeout),
+                                     ('loc=SG', '8.8.4.4', c.ExitMismatchError),
+                                     (ValueError(), None, ValueError)]:
+            def probe(url, socks=False, retry_transport=False):
+                if 'country.is' in url:
+                    return json.dumps(dict(country='SG', ip='8.8.8.8'))
+                if not socks:
+                    raise c._RequestTimeout()
+                if isinstance(other, Exception):
+                    raise other
+                return other + '\nip=8.8.8.8'
+            with mock.patch.object(c, 'fetch', side_effect=probe), self.assertRaises(expected):
+                c._probe_address('SG', pin)
+
+    def test_all_probes_match_pin(self):
+        def probe(url, socks=False, retry_transport=False):
+            if 'country.is' in url:
+                return json.dumps(dict(country='SG', ip='8.8.8.8'))
+            return 'loc=SG\nip=8.8.8.8'
+        with mock.patch.object(self.c, 'fetch', side_effect=probe):
+            self.assertEqual(self.c._probe_address('SG', '8.8.8.8'), '8.8.8.8')
+
+    def test_only_pure_timeouts_get_grace(self):
+        for errors, transient in [([28, 28], True), ([56, 28], False), ([28, 60], False)]:
+            with mock.patch.object(self.c.subprocess, 'run', side_effect=[
+                    mock.Mock(returncode=n) for n in errors]), self.assertRaises(RuntimeError) as raised:
+                self.c.fetch('https://example.invalid', retry_transport=True)
+            self.assertEqual(isinstance(raised.exception, self.c._RequestTimeout), transient)
+
     def test_probe_pins_public_ipv4_through_same_proxy(self):
         for socks, flag in [(True, '--socks5-hostname'), (False, '--proxy')]:
             dns = json.dumps({'Status': 0, 'Answer': [{'type': 1, 'data': '8.8.8.8'}]})

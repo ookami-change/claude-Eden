@@ -160,12 +160,21 @@ def fetch(url, socks=False, retry_transport=False):
     raise RuntimeError('No public IPv4 address for exit probe')
 
 
+class ExitProbeTimeout(RuntimeError):
+    """No contradictory response, but at least one probe timed out."""
+
+
+class _RequestTimeout(RuntimeError):
+    """A single request cannot determine the other probes' results."""
+
+
 def _probe_request(url, socks, retry_transport, options):
     proxy = ['--socks5-hostname', '127.0.0.1:' + str(PORT)] if socks else ['--proxy', PROXY]
     argv = ['/usr/bin/sandbox-exec', '-f', str(PROFILE), '/usr/bin/curl',
             '-q', '--silent', '--show-error', '--fail', *proxy, '--noproxy', '', *options,
             '--connect-timeout', '5', '--max-time', '12', url]
     attempts = 2 if retry_transport else 1
+    only_timeouts = True
     for attempt in range(attempts):
         try:
             result = subprocess.run(argv, capture_output=True, text=True, timeout=15)
@@ -174,24 +183,44 @@ def _probe_request(url, socks, retry_transport, options):
                 return result.stdout
         except subprocess.TimeoutExpired:
             code = 28
+        only_timeouts = only_timeouts and code == 28
         # No retry for a received country mismatch, HTTP rejection, or TLS verification failure.
         if code not in {5, 6, 7, 18, 28, 35, 52, 55, 56, 92} or attempt + 1 == attempts:
+            if only_timeouts:
+                raise _RequestTimeout('Exit request timed out')
             raise RuntimeError('Exit probe failed (curl code ' + str(code) + '); no new lease')
 
 
-def verify_exit():
-    expected = settings()['country']
+def _probe_address(expected, pinned=None):
+    # A timeout in one future must not hide a mismatch or rejection in another.
     with ThreadPoolExecutor(max_workers=3) as pool:
         a = pool.submit(fetch, 'https://www.cloudflare.com/cdn-cgi/trace', retry_transport=True)
         b = pool.submit(fetch, 'https://api.country.is/', retry_transport=True)
         c = pool.submit(fetch, 'https://www.cloudflare.com/cdn-cgi/trace', True, retry_transport=True)
-        one = dict(line.split('=', 1) for line in a.result().splitlines() if '=' in line)
-        two = json.loads(b.result())
-        three = dict(line.split('=', 1) for line in c.result().splitlines() if '=' in line)
-    address = one.get('ip')
-    if (one.get('loc') != expected or two.get('country') != expected or three.get('loc') != expected
-            or not address or address != two.get('ip') or address != three.get('ip')):
-        raise ExitMismatchError('Exit country or HTTP/SOCKS consistency check failed')
+        address = pinned
+        timed_out = False
+        for future, field in ((a, 'loc'), (b, 'country'), (c, 'loc')):
+            try:
+                raw = future.result()
+            except _RequestTimeout:
+                timed_out = True
+                continue
+            data = (json.loads(raw) if field == 'country' else
+                    dict(line.split('=', 1) for line in raw.splitlines() if '=' in line))
+            ip = data.get('ip')
+            if (data.get(field) != expected or not isinstance(ip, str) or not ip
+                    or (address is not None and ip != address)):
+                raise ExitMismatchError('Exit country or HTTP/SOCKS consistency check failed')
+            ipaddress.ip_address(ip)
+            address = ip
+    if timed_out:
+        raise ExitProbeTimeout('Exit probe timed out')
+    return address
+
+
+def verify_exit():
+    expected = settings()['country']
+    address = _probe_address(expected)
     result = {'verified_at_utc': datetime.now(timezone.utc).isoformat(),
               'country': expected, 'http_socks_same_exit': True,
               'exit_ip_sha256': hashlib.sha256(address.encode()).hexdigest()}
