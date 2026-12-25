@@ -9,6 +9,9 @@ static NSEvent* Scroll(BOOL precise,int phase,BOOL mos){
 @property NSUInteger calls;
 @end
 @implementation EchoDisplay
+- (void)otherMouseDown:(NSEvent*)event {(void)event;self.calls++;}
+- (void)otherMouseUp:(NSEvent*)event {(void)event;self.calls++;}
+- (void)otherMouseDragged:(NSEvent*)event {(void)event;self.calls++;}
 - (void)mouseMoved:(NSEvent*)event {self.calls++;[self.nextResponder mouseMoved:event];}
 @end
 int main(void){@autoreleasepool{
@@ -24,5 +27,16 @@ int main(void){@autoreleasepool{
  EchoDisplay *echo=[[EchoDisplay alloc]initWithFrame:view.bounds];[view.displayView removeFromSuperview];view.displayView=echo;[view addSubview:echo];
  NSEvent*move=[NSEvent mouseEventWithType:NSEventTypeMouseMoved location:NSMakePoint(10,10) modifierFlags:0 timestamp:0 windowNumber:0 context:nil eventNumber:1 clickCount:0 pressure:0];[view mouseMoved:move];assert(echo.calls==1&&!view.forwardingPointer);
  [view cursorUpdate:move];[view mouseEntered:move];[view mouseExited:move];assert(echo.calls==1);
- puts("PASS: native gesture direction, legacy/Mos mouse scaling, separate input responder, Chinese composition and native Command clipboard actions");
+ for(CGMouseButton button=2;button<=3;button++){
+  for(NSNumber *type in @[@(kCGEventOtherMouseDown),@(kCGEventOtherMouseDragged),@(kCGEventOtherMouseUp)]){
+   CGEventRef cg=CGEventCreateMouseEvent(NULL,type.unsignedIntValue,CGPointMake(10,10),button);
+   NSEvent *event=[NSEvent eventWithCGEvent:cg];CFRelease(cg);
+   assert(event.buttonNumber==button);
+   if(event.type==NSEventTypeOtherMouseDown)[view otherMouseDown:event];
+   else if(event.type==NSEventTypeOtherMouseUp)[view otherMouseUp:event];
+   else [view otherMouseDragged:event];
+  }
+  assert(echo.calls==(button==2?1:4));
+ }
+ puts("PASS: middle-click filter, native gesture direction, legacy/Mos mouse scaling, separate input responder, Chinese composition and native Command clipboard actions");
 }return 0;}

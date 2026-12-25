@@ -15,20 +15,50 @@
 
 // No Ethernet, directory sharing, or generic host tunnel.
 // Clipboard sharing is explicitly enabled by the person, with a detachable port.
-// The only external network channel is an opaque stream to the fixed SG proxy.
+// The only external network channel is an opaque stream to the fixed egress proxy.
 static NSString *rootPath;
 static BOOL running = YES;
 static void Log(NSString *s) { fprintf(stderr, "%s\n", [s UTF8String]); fflush(stderr); }
-static BOOL CheckBridgeLease(void) {
-    NSData *data=[NSData dataWithContentsOfFile:[rootPath stringByAppendingPathComponent:@"bridge-lease.json"]];
-    NSDictionary *lease=data?[NSJSONSerialization JSONObjectWithData:data options:0 error:NULL]:nil;
-    if(![lease isKindOfClass:NSDictionary.class] || ![lease[@"allowed"] boolValue] || [lease[@"valid_until_epoch"] doubleValue]<NSDate.date.timeIntervalSince1970)return NO;
+static BOOL LiveLease(NSDictionary *lease) {
+    for(NSString *field in @[@"allowed",@"valid_until_epoch",@"pid",@"forwarder_pid"])
+        if(![lease[field] isKindOfClass:NSNumber.class])return NO;
+    if(![lease[@"allowed"]isEqual:@YES] || [lease[@"valid_until_epoch"] doubleValue]<=NSDate.date.timeIntervalSince1970)return NO;
     pid_t forward=[lease[@"forwarder_pid"] intValue];if(forward<2||kill(forward,0)!=0)return NO;
     pid_t pid=[lease[@"pid"] intValue];char path[PROC_PIDPATHINFO_MAXSIZE]={0};
     if(pid<2 || kill(pid,0)!=0 || proc_pidpath(pid,path,sizeof(path))<=0)return NO;
     NSString *core=[[rootPath stringByDeletingLastPathComponent]stringByAppendingPathComponent:@"bin/mihomo"];
     return [core isEqualToString:[NSString stringWithUTF8String:path]];
 }
+static BOOL CheckBridgeLease(void) {
+    NSData *data=[NSData dataWithContentsOfFile:[rootPath stringByAppendingPathComponent:@"bridge-lease.json"]];
+    NSDictionary *lease=data?[NSJSONSerialization JSONObjectWithData:data options:0 error:NULL]:nil;
+    return [lease isKindOfClass:NSDictionary.class] && LiveLease(lease);
+}
+
+// No raw proxy errors, addresses or node names in the overlay.
+static NSString *ExitLabel(NSDictionary *state, NSDictionary *lease, NSColor **color) {
+    *color=NSColor.systemOrangeColor;
+    if(![state[@"enabled"] isKindOfClass:NSNumber.class])return @"出口 检查中";
+    if(![state[@"enabled"] boolValue]){*color=NSColor.systemGrayColor;return @"出口 已暂停";}
+    if([lease[@"allowed"] isEqual:@YES] && [lease[@"valid_until_epoch"] isKindOfClass:NSNumber.class] &&
+       [lease[@"valid_until_epoch"] doubleValue]<=NSDate.date.timeIntervalSince1970)return @"出口 授权过期";
+    if(!LiveLease(lease))return @"出口 未授权";
+    NSDictionary *verified=lease[@"verification"];
+    if(![verified isKindOfClass:NSDictionary.class] || ![verified[@"http_socks_same_exit"] isEqual:@YES])return @"出口 待核验";
+    NSString *code=verified[@"country"];
+    if(![code isKindOfClass:NSString.class] || code.length!=2 ||
+       [code rangeOfString:@"^[A-Z]{2}$" options:NSRegularExpressionSearch].location==NSNotFound)return @"出口 待核验";
+    NSString *region=[[NSLocale localeWithLocaleIdentifier:@"zh-Hans"] localizedStringForCountryCode:code];
+    *color=NSColor.systemGreenColor;
+    return [@"出口 " stringByAppendingString:region.length?region:code];
+}
+
+@interface ExitBadge : NSView
+@end
+@implementation ExitBadge
+- (NSView*)hitTest:(NSPoint)point { (void)point; return nil; }
+@end
+
 static BOOL BridgeAllowed(void) {
     // Relay can run for days inside one dispatch block. Drain each lease check
     // before polling again, including when validation returns early.
@@ -84,6 +114,8 @@ static void Relay(int a,int b) {
 @property(strong) VZDiskImageStorageDeviceAttachment *rootDisk;
 @property(strong) NSPipe *maintIn;
 @property(strong) NSPipe *maintOut;
+@property(strong) NSMutableData *maintPending;
+@property NSUInteger maintSeq;
 @property(strong) NSPipe *serialInput;
 @property(strong) NSFileHandle *serialOutput;
 @property(strong) dispatch_queue_t maintenanceQueue;
@@ -93,6 +125,10 @@ static void Relay(int a,int b) {
 @property int lockFD;
 @property BOOL shuttingDown;
 @property(strong) WorkspaceMachineView *machineView;
+@property(strong) NSView *networkStatusBadge;
+@property(strong) NSView *networkStatusDot;
+@property(strong) NSTextField *networkStatusLabel;
+@property(strong) NSTimer *networkStatusTimer;
 @property(strong) NSMenu *wheelMenu;
 @property(strong) VZVirtioConsolePort *clipboardPort;
 @property NSUInteger scrollEventCount;
@@ -207,7 +243,7 @@ static void Relay(int a,int b) {
     dispatch_async(self.inputQueue,^{@autoreleasepool{
         NSDictionary *result=nil;int fd=socket(AF_UNIX,SOCK_STREAM,0);struct sockaddr_un addr={0};addr.sun_family=AF_UNIX;
         NSString *path=[rootPath stringByAppendingPathComponent:@"control.sock"];strlcpy(addr.sun_path,path.fileSystemRepresentation,sizeof(addr.sun_path));
-        struct timeval tv={15,0};setsockopt(fd,SOL_SOCKET,SO_RCVTIMEO,&tv,sizeof(tv));setsockopt(fd,SOL_SOCKET,SO_SNDTIMEO,&tv,sizeof(tv));
+        struct timeval tv={50,0};setsockopt(fd,SOL_SOCKET,SO_RCVTIMEO,&tv,sizeof(tv));setsockopt(fd,SOL_SOCKET,SO_SNDTIMEO,&tv,sizeof(tv));
         if(connect(fd,(struct sockaddr*)&addr,sizeof(addr))==0){
             NSDictionary *request=@{@"op":@"guest",@"request":@{@"argv":argv,@"timeout":@8}};
             NSData *data=[NSJSONSerialization dataWithJSONObject:request options:0 error:NULL];
@@ -267,7 +303,8 @@ static void Relay(int a,int b) {
     if(!data.length||data.length>16384){[self inputNotice:@"本次输入过长，请使用复制粘贴。"];if(completion)completion(NO);return;}
     [self runGuestInputCommand:@[@"/usr/local/bin/workspace-input-bridge",@"text",[data base64EncodedStringWithOptions:0]] completion:^(NSDictionary *result){
         BOOL committed=[result[@"text_committed"]boolValue];
-        if(!committed)[self inputNotice:@"文字未能输入，请保持目标输入框的焦点并松开修饰键后重试。"];
+        if(!result)[self inputNotice:@"输入通道没有返回结果，请再试一次。"];
+        else if(!committed)[self inputNotice:@"文字未能输入，请保持目标输入框的焦点并松开修饰键后重试。"];
         if(completion)completion(committed);
     }];
 }
@@ -305,6 +342,50 @@ static void Relay(int a,int b) {
     if(item.action==@selector(pasteGuestClipboard:)||item.action==@selector(copyGuestClipboard:)||item.action==@selector(toggleClipboardSharing:))return self.vm.state==VZVirtualMachineStateRunning;
     return YES;
 }
+- (NSDictionary*)jsonFile:(NSString*)path {
+    NSData *data=[NSData dataWithContentsOfFile:path];
+    id obj=data?[NSJSONSerialization JSONObjectWithData:data options:0 error:NULL]:nil;
+    return [obj isKindOfClass:NSDictionary.class]?obj:nil;
+}
+- (void)installNetworkStatus {
+    if(self.headless||self.networkStatusBadge)return;
+    NSView *content=self.window.contentView;
+    NSView *badge=[[ExitBadge alloc]initWithFrame:NSMakeRect(12, NSHeight(content.bounds)-40, 220, 28)];
+    badge.wantsLayer=YES;
+    badge.layer.backgroundColor=[NSColor colorWithWhite:0 alpha:0.72].CGColor;
+    badge.layer.cornerRadius=14;
+    badge.autoresizingMask=NSViewMinYMargin|NSViewMaxXMargin;
+    NSView *dot=[[NSView alloc]initWithFrame:NSMakeRect(10, 9, 10, 10)];
+    dot.wantsLayer=YES;dot.layer.cornerRadius=5;dot.layer.backgroundColor=NSColor.systemYellowColor.CGColor;
+    NSTextField *label=[NSTextField labelWithString:@"出口 检查中"];
+    label.frame=NSMakeRect(26, 5, 180, 18);
+    label.textColor=NSColor.whiteColor;
+    label.font=[NSFont systemFontOfSize:12 weight:NSFontWeightSemibold];
+    label.lineBreakMode=NSLineBreakByTruncatingTail;
+    [badge addSubview:dot];[badge addSubview:label];
+    [content addSubview:badge positioned:NSWindowAbove relativeTo:nil];
+    self.networkStatusBadge=badge;self.networkStatusDot=dot;self.networkStatusLabel=label;
+    self.networkStatusTimer=[NSTimer scheduledTimerWithTimeInterval:2 target:self selector:@selector(refreshNetworkStatus) userInfo:nil repeats:YES];
+    [self refreshNetworkStatus];
+}
+- (void)refreshNetworkStatus {
+    if(!self.networkStatusLabel)return;
+    NSString *base=[rootPath stringByDeletingLastPathComponent];
+    NSDictionary *state=[self jsonFile:[base stringByAppendingPathComponent:@"state.json"]];
+    NSDictionary *lease=[self jsonFile:[rootPath stringByAppendingPathComponent:@"bridge-lease.json"]];
+    NSColor *color;
+    NSString *text=ExitLabel(state,lease,&color);
+    self.networkStatusLabel.stringValue=text;
+    [self.networkStatusLabel sizeToFit];
+    NSRect labelFrame=self.networkStatusLabel.frame;labelFrame.origin=NSMakePoint(26, 5);labelFrame.size.height=18;
+    CGFloat maxWidth=MIN(420, MAX(108, NSWidth(labelFrame)));
+    labelFrame.size.width=maxWidth;self.networkStatusLabel.frame=labelFrame;
+    NSRect badge=self.networkStatusBadge.frame;
+    badge.size.width=maxWidth+36;badge.size.height=28;
+    badge.origin=NSMakePoint(12, NSHeight(self.window.contentView.bounds)-40);
+    self.networkStatusBadge.frame=badge;
+    self.networkStatusDot.layer.backgroundColor=color.CGColor;
+}
 - (void)changeChannel:(NSMenuItem*)item {
     NSString *action=item.tag==1?@"pause":@"resume";
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0),^{
@@ -315,8 +396,8 @@ static void Relay(int a,int b) {
         NSData *data=launched?[output.fileHandleForReading readDataToEndOfFile]:nil;
         if(launched)[task waitUntilExit];
         NSDictionary *result=data?[NSJSONSerialization JSONObjectWithData:data options:0 error:NULL]:nil;
-        NSString *message=!launched?error.localizedDescription:task.terminationStatus!=0?(result[@"error"]?:@"通道操作失败，保持离线。"):[action isEqual:@"pause"]?@"Workspace 全部组件已离线。日常网络照常使用。":@"SG 出口已核验，Workspace 全部组件已恢复联网。";
-        dispatch_async(dispatch_get_main_queue(),^{NSAlert *alert=[NSAlert new];alert.messageText=@"Workspace 联网开关";alert.informativeText=message;[alert addButtonWithTitle:@"好"];[alert beginSheetModalForWindow:self.window completionHandler:nil];});
+        NSString *message=!launched?error.localizedDescription:task.terminationStatus!=0?(result[@"error"]?:@"通道操作失败，保持离线。"):[action isEqual:@"pause"]?@"Workspace 全部组件已离线。日常网络照常使用。":@"指定出口已核验，Workspace 全部组件已恢复联网。";
+        dispatch_async(dispatch_get_main_queue(),^{[self refreshNetworkStatus];NSAlert *alert=[NSAlert new];alert.messageText=@"Workspace 联网开关";alert.informativeText=message;[alert addButtonWithTitle:@"好"];[alert beginSheetModalForWindow:self.window completionHandler:nil];});
     });
 }
 - (BOOL)listener:(VZVirtioSocketListener*)listener shouldAcceptNewConnection:(VZVirtioSocketConnection*)connection fromSocketDevice:(VZVirtioSocketDevice*)device {
@@ -335,7 +416,7 @@ static void Relay(int a,int b) {
     NSDictionary *r=[NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
     if(![r isKindOfClass:NSDictionary.class]){[self reply:@{@"error":@"Invalid request"} fd:fd];return;}
     NSString *op=r[@"op"];
-    if([op isEqual:@"status"]){[self reply:@{@"state":@(self.vm.state),@"network_devices":@(self.vm.networkDevices.count),@"shared_directories":@(self.vm.directorySharingDevices.count),@"transport":@"Virtio socket -> IPv4 SG gateway",@"socket_devices":@(self.vm.socketDevices.count),@"disk_caching_mode":@(self.rootDisk.cachingMode),@"disk_sync_mode":@(self.rootDisk.synchronizationMode),@"proxy_task_running":@(self.listener!=nil),@"memory_gib":@6,@"cpu_count":@4,@"input_version":@7,@"common_command_shortcuts":@YES,@"scroll_position_forwarding":@YES,@"private_input_channel_ready":@(self.guestInputReady),@"separate_input_responder":@(self.window.firstResponder==self.machineView),@"display_is_first_responder":@(self.window.firstResponder==self.machineView.displayView),@"last_input_ack":self.lastInputAck?:@{},@"application_event_router":@([NSApp isKindOfClass:WorkspaceApplication.class]),@"input_events":@{@"scroll":@(self.scrollEventCount),@"trackpad":@(self.trackpadEventCount),@"mouse":@(self.mouseEventCount),@"command_copy":@(self.copyShortcutCount),@"command_paste":@(self.pasteShortcutCount),@"command_control":@(self.controlShortcutCount),@"last_scroll":self.lastScrollMetadata?:@{}},@"host_input_method":@YES,@"copy_paste_shortcuts":@YES,@"trackpad_direction_correction":@(self.machineView.correctTrackpadDirection),@"automatic_clipboard_sharing":@([self clipboardSharingActive]),@"clipboard_port_present":@(self.clipboardPort!=nil),@"clipboard_attachment_connected":@(self.clipboardPort.attachment!=nil),@"clipboard_configured_enabled":@([[NSUserDefaults standardUserDefaults]boolForKey:@"WorkspaceAutomaticClipboardSharing"]),@"wheel_multiplier":@(self.machineView.wheelMultiplier)} fd:fd];}
+    if([op isEqual:@"status"]){[self reply:@{@"state":@(self.vm.state),@"network_devices":@(self.vm.networkDevices.count),@"shared_directories":@(self.vm.directorySharingDevices.count),@"transport":@"Virtio socket -> dedicated IPv4 gateway",@"socket_devices":@(self.vm.socketDevices.count),@"disk_caching_mode":@(self.rootDisk.cachingMode),@"disk_sync_mode":@(self.rootDisk.synchronizationMode),@"proxy_task_running":@(self.listener!=nil),@"memory_gib":@6,@"cpu_count":@4,@"input_version":@7,@"common_command_shortcuts":@YES,@"scroll_position_forwarding":@YES,@"private_input_channel_ready":@(self.guestInputReady),@"separate_input_responder":@(self.window.firstResponder==self.machineView),@"display_is_first_responder":@(self.window.firstResponder==self.machineView.displayView),@"last_input_ack":self.lastInputAck?:@{},@"application_event_router":@([NSApp isKindOfClass:WorkspaceApplication.class]),@"input_events":@{@"scroll":@(self.scrollEventCount),@"trackpad":@(self.trackpadEventCount),@"mouse":@(self.mouseEventCount),@"command_copy":@(self.copyShortcutCount),@"command_paste":@(self.pasteShortcutCount),@"command_control":@(self.controlShortcutCount),@"last_scroll":self.lastScrollMetadata?:@{}},@"host_input_method":@YES,@"copy_paste_shortcuts":@YES,@"trackpad_direction_correction":@(self.machineView.correctTrackpadDirection),@"automatic_clipboard_sharing":@([self clipboardSharingActive]),@"clipboard_port_present":@(self.clipboardPort!=nil),@"clipboard_attachment_connected":@(self.clipboardPort.attachment!=nil),@"clipboard_configured_enabled":@([[NSUserDefaults standardUserDefaults]boolForKey:@"WorkspaceAutomaticClipboardSharing"]),@"wheel_multiplier":@(self.machineView.wheelMultiplier)} fd:fd];}
     else if([op isEqual:@"input-settings"]){
         NSNumber *gain=r[@"wheel_multiplier"],*correct=r[@"trackpad_direction_correction"];
         if((gain&&(![gain isKindOfClass:NSNumber.class]||![@[@1,@2,@4,@8]containsObject:gain]))||
@@ -352,19 +433,80 @@ static void Relay(int a,int b) {
     else if([op isEqual:@"guest"]){
         NSDictionary *request=r[@"request"]?:@{};
         dispatch_async(self.maintenanceQueue,^{@autoreleasepool{
-            NSData *payload=[NSJSONSerialization dataWithJSONObject:request options:0 error:NULL];
-            if(!WriteAll(self.maintIn.fileHandleForWriting.fileDescriptor,payload.bytes,payload.length)||!WriteAll(self.maintIn.fileHandleForWriting.fileDescriptor,"\n",1)){[self reply:@{@"error":@"Maintenance channel unavailable"} fd:fd];return;}
-            NSMutableData *response=[NSMutableData data];char buffer[32768];
             double timeout=MIN(MAX([request[@"timeout"] doubleValue],30),1200)+15;
-            NSDate *deadline=[NSDate dateWithTimeIntervalSinceNow:timeout];
-            while(running&&deadline.timeIntervalSinceNow>0&&response.length<3*1024*1024){
-                struct pollfd p={self.maintOut.fileHandleForReading.fileDescriptor,POLLIN,0};int status=poll(&p,1,1000);
-                if(status<0&&errno==EINTR)continue;if(status<0)break;
-                if(p.revents&(POLLIN|POLLHUP)){ssize_t n=read(p.fd,buffer,sizeof(buffer));if(n<=0)break;[response appendBytes:buffer length:(NSUInteger)n];if(memchr(buffer,'\n',(size_t)n)){WriteAll(fd,response.bytes,response.length);close(fd);return;}}
-            }
-            [self reply:@{@"error":@"Guest maintenance timed out; guest may still be booting"} fd:fd];
+            NSDictionary *reply=[self maintExchange:request timeout:timeout];
+            if(!reply)reply=@{@"error":@"Guest maintenance timed out; guest may still be booting"};
+            NSMutableData *payload=[[NSJSONSerialization dataWithJSONObject:reply options:0 error:NULL] mutableCopy]?:[NSMutableData data];
+            [payload appendBytes:"\n" length:1];
+            WriteAll(fd,payload.bytes,payload.length);close(fd);
         }});
     }else [self reply:@{@"error":@"Unknown operation"} fd:fd];
+}
+- (NSRange)maintNewline {
+    if(!self.maintPending.length)return NSMakeRange(NSNotFound,0);
+    return [self.maintPending rangeOfData:[NSData dataWithBytes:"\n" length:1] options:0 range:NSMakeRange(0,self.maintPending.length)];
+}
+- (BOOL)maintFillUntil:(NSDate*)deadline {
+    int fd=self.maintOut.fileHandleForReading.fileDescriptor;
+    while(running&&deadline.timeIntervalSinceNow>0&&self.maintPending.length<3*1024*1024){
+        if([self maintNewline].location!=NSNotFound)return YES;
+        int waitMs=(int)MIN(1000,MAX(1,deadline.timeIntervalSinceNow*1000));
+        struct pollfd p={fd,POLLIN,0};int status=poll(&p,1,waitMs);
+        if(status<0&&errno==EINTR)continue;if(status<0)return NO;if(status==0)continue;
+        if(p.revents&(POLLIN|POLLHUP)){
+            char buffer[32768];ssize_t n=read(fd,buffer,sizeof(buffer));
+            if(n<0&&errno==EINTR)continue;if(n<=0)return NO;
+            if(!self.maintPending)self.maintPending=[NSMutableData data];
+            [self.maintPending appendBytes:buffer length:(NSUInteger)n];
+        }
+    }
+    return [self maintNewline].location!=NSNotFound;
+}
+- (NSData*)maintTakeLine {
+    NSRange nl=[self maintNewline];
+    if(nl.location==NSNotFound)return nil;
+    NSData *line=[self.maintPending subdataWithRange:NSMakeRange(0,nl.location)];
+    [self.maintPending replaceBytesInRange:NSMakeRange(0,nl.location+1) withBytes:NULL length:0];
+    return line;
+}
+- (void)drainMaintStale {
+    if(!self.maintPending)self.maintPending=[NSMutableData data];
+    int fd=self.maintOut.fileHandleForReading.fileDescriptor;
+    while(running&&self.maintPending.length<3*1024*1024){
+        while([self maintNewline].location!=NSNotFound)[self maintTakeLine];
+        struct pollfd p={fd,POLLIN,0};int status=poll(&p,1,0);
+        if(status<=0)break;
+        if(!(p.revents&(POLLIN|POLLHUP)))break;
+        char buffer[32768];ssize_t n=read(fd,buffer,sizeof(buffer));
+        if(n<=0)break;
+        [self.maintPending appendBytes:buffer length:(NSUInteger)n];
+    }
+    // An incomplete old line can never be a reply to the next request.
+    [self.maintPending setLength:0];
+}
+- (NSDictionary*)maintReadReply:(NSNumber*)seq until:(NSDate*)deadline {
+    while(running&&deadline.timeIntervalSinceNow>0){
+        if(![self maintFillUntil:deadline])return nil;
+        NSData *line=[self maintTakeLine];
+        NSDictionary *reply=line.length?[NSJSONSerialization JSONObjectWithData:line options:0 error:NULL]:nil;
+        if(![reply isKindOfClass:NSDictionary.class])continue;
+        if([reply[@"id"] isEqual:seq])return reply;
+    }
+    return nil;
+}
+- (NSDictionary*)maintExchange:(NSDictionary*)request timeout:(NSTimeInterval)timeout {
+    if(!self.maintPending)self.maintPending=[NSMutableData data];
+    [self drainMaintStale];
+    self.maintSeq+=1;NSNumber *seq=@(self.maintSeq);
+    NSMutableDictionary *body=[request isKindOfClass:NSDictionary.class]?[request mutableCopy]:[NSMutableDictionary dictionary];
+    body[@"id"]=seq;
+    NSData *payload=[NSJSONSerialization dataWithJSONObject:body options:0 error:NULL];
+    int inFd=self.maintIn.fileHandleForWriting.fileDescriptor;
+    if(!payload||!WriteAll(inFd,payload.bytes,payload.length)||!WriteAll(inFd,"\n",1))return nil;
+    NSDictionary *reply=[self maintReadReply:seq until:[NSDate dateWithTimeIntervalSinceNow:timeout]];
+    if(reply)return reply;
+    // Ignore late replies by ID in the next exchange, without blocking the queue.
+    return nil;
 }
 - (void)startControl {
     NSString *path=[rootPath stringByAppendingPathComponent:@"control.sock"];unlink(path.fileSystemRepresentation);int fd=socket(AF_UNIX,SOCK_STREAM,0);self.controlFD=fd;
@@ -434,6 +576,7 @@ static void Relay(int a,int b) {
     self.window=[[NSWindow alloc]initWithContentRect:NSMakeRect(60,60,1152,720) styleMask:(NSWindowStyleMaskTitled|NSWindowStyleMaskClosable|NSWindowStyleMaskMiniaturizable|NSWindowStyleMaskResizable) backing:NSBackingStoreBuffered defer:NO];self.window.title=@"Workspace VM";self.window.delegate=self;self.window.acceptsMouseMovedEvents=YES;
     WorkspaceMachineView *view=[[WorkspaceMachineView alloc]initWithFrame:self.window.contentView.bounds];self.machineView=view;view.wheelMultiplier=[[NSUserDefaults standardUserDefaults]doubleForKey:@"WorkspaceWheelMultiplier"];if(view.wheelMultiplier<1||view.wheelMultiplier>8)view.wheelMultiplier=2;view.correctTrackpadDirection=[[NSUserDefaults standardUserDefaults]boolForKey:@"WorkspaceCorrectTrackpadDirection"];__weak ConsoleHost *weakHost=self;view.commitTextHandler=^(NSString *text, void (^done)(BOOL)){[weakHost commitGuestText:text completion:done];};
     view.caretMoveHandler=^(NSInteger move, void (^done)(void)){[weakHost moveGuestCaret:move completion:done];};view.copyHandler=^{[weakHost copyGuestClipboard:nil];};view.pasteHandler=^{[weakHost pasteGuestClipboard:nil];};view.controlShortcutHandler=^(NSString *key,BOOL shifted){[weakHost sendGuestShortcut:key shifted:shifted];};view.autoresizingMask=NSViewWidthSizable|NSViewHeightSizable;view.virtualMachine=self.vm;view.capturesSystemKeys=NO;self.window.contentView=view;[self.window makeFirstResponder:view];
+    [self installNetworkStatus];
     NSMenu *bar=[NSMenu new];NSMenuItem *menuItem=[NSMenuItem new];[bar addItem:menuItem];NSMenu *appMenu=[NSMenu new];
     NSMenuItem *pause=[appMenu addItemWithTitle:@"暂停 Workspace 联网" action:@selector(changeChannel:) keyEquivalent:@""];pause.tag=1;pause.target=self;
     NSMenuItem *resume=[appMenu addItemWithTitle:@"恢复 Workspace 专用联网" action:@selector(changeChannel:) keyEquivalent:@""];resume.tag=2;resume.target=self;
@@ -463,7 +606,7 @@ static void Relay(int a,int b) {
     for(NSNumber *factor in @[@1,@2,@4,@8]){NSMenuItem *choice=[self.wheelMenu addItemWithTitle:[NSString stringWithFormat:@"%@×%@",factor,factor.intValue==1?@"（默认）":@""] action:@selector(changeWheelSpeed:) keyEquivalent:@""];choice.tag=factor.intValue;choice.target=self;choice.state=view.wheelMultiplier==factor.doubleValue?NSControlStateValueOn:NSControlStateValueOff;}
     [self startControl];
     [self.vm startWithCompletionHandler:^(NSError *e){if(e){Log(e.localizedDescription);[NSApp terminate:nil];}else{
-        Log(@"VM started: no network device; fixed SG console transport");
+        Log(@"VM started: no network device; fixed console transport");
         NSDictionary *clock=@{@"op":@"guest",@"request":@{@"host_epoch":@(NSDate.date.timeIntervalSince1970),@"timeout":@90}};
         int sink=open("/dev/null",O_WRONLY);[self handleControl:sink data:[NSJSONSerialization dataWithJSONObject:clock options:0 error:NULL]];
         dispatch_async(self.maintenanceQueue,^{dispatch_async(dispatch_get_main_queue(),^{

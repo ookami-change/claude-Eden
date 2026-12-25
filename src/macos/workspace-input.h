@@ -162,9 +162,14 @@ static NSString *WorkspaceControlShortcutKey(NSEvent *event) {
 - (void)rightMouseDown:(NSEvent*)e {[self forwardPointerEvent:e];[self.window makeFirstResponder:self];}
 - (void)rightMouseUp:(NSEvent*)e {[self forwardPointerEvent:e];}
 - (void)rightMouseDragged:(NSEvent*)e {[self forwardPointerEvent:e];}
-- (void)otherMouseDown:(NSEvent*)e {[self forwardPointerEvent:e];[self.window makeFirstResponder:self];}
-- (void)otherMouseUp:(NSEvent*)e {[self forwardPointerEvent:e];}
-- (void)otherMouseDragged:(NSEvent*)e {[self forwardPointerEvent:e];}
+- (void)otherMouseDown:(NSEvent*)e {
+    // X11 pastes the primary selection on middle click. A wheel click would
+    // drop the last selected text into the focused Claude input.
+    if(e.buttonNumber==2)return;
+    [self forwardPointerEvent:e];[self.window makeFirstResponder:self];
+}
+- (void)otherMouseUp:(NSEvent*)e {if(e.buttonNumber==2)return;[self forwardPointerEvent:e];}
+- (void)otherMouseDragged:(NSEvent*)e {if(e.buttonNumber==2)return;[self forwardPointerEvent:e];}
 // The display is a child: forwarding an inherited cursor/enter/exit method to
 // it sends the event back up to this parent, so terminate those here.
 - (void)mouseEntered:(NSEvent*)e {}

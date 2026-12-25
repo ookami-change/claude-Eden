@@ -36,6 +36,24 @@ int main(void) {
             @"verification":@{@"country":@"SG", @"http_socks_same_exit":@YES}};
         assert([[NSJSONSerialization dataWithJSONObject:valid options:0 error:NULL] writeToFile:lease atomically:YES]);
         assert(BridgeAllowed());
+        NSColor *color;
+        NSMutableDictionary *other=[valid mutableCopy];
+        other[@"verification"]=@{@"country":@"JP",@"http_socks_same_exit":@YES};
+        assert([ExitLabel(@{@"enabled":@YES},other,&color) containsString:@"日本"]);
+        assert([ExitLabel(@{@"enabled":@NO},other,&color) containsString:@"暂停"]);
+        other[@"valid_until_epoch"]=@0;
+        assert([ExitLabel(@{@"enabled":@YES},other,&color) containsString:@"过期"]);
+        assert([ExitLabel(@{@"enabled":@YES},@{},&color) containsString:@"未授权"]);
+
+        ConsoleHost *host=[ConsoleHost new];
+        host.maintOut=[NSPipe pipe];
+        host.maintPending=[NSMutableData data];
+        [host.maintOut.fileHandleForWriting writeData:[@"{\"id\":1}\n{\"id\":2}\n" dataUsingEncoding:NSUTF8StringEncoding]];
+        NSDictionary *correct=[host maintReadReply:@2 until:[NSDate dateWithTimeIntervalSinceNow:1]];
+        assert([correct[@"id"]isEqual:@2]);
+        [host.maintOut.fileHandleForWriting writeData:[@"{\"id\":3}\n" dataUsingEncoding:NSUTF8StringEncoding]];
+        [host drainMaintStale];
+        assert(!host.maintPending.length);
         int client[2], server[2];
         assert(socketpair(AF_UNIX, SOCK_STREAM, 0, client)==0);
         assert(socketpair(AF_UNIX, SOCK_STREAM, 0, server)==0);

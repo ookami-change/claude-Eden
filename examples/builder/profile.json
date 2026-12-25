@@ -1,0 +1,11 @@
+{
+  "name": "hello",
+  "files": [
+    "examples/builder/hello.c",
+    "examples/builder/build.sh"
+  ],
+  "recipe": "examples/builder/build.sh",
+  "recipe_sha256": "da719b7e7596d5ab79a257e4bd0d527284e5b7006085eb4857583651dba31e9a",
+  "assets": {},
+  "product": "hello"
+}

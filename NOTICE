@@ -9,3 +9,6 @@ The Mos application is neither bundled nor modified; the input adapter detects
 its public application identifier/event tag to keep mouse and trackpad behavior separate.
 src/macos/AppIcon.png is the Dock image used when building the host app. It is
 not part of the MIT code license.
+
+The optional offline builder uses Paramiko and its Python dependencies.
+These packages are installed separately and retain their upstream licenses.

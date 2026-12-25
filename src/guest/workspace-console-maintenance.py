@@ -30,8 +30,11 @@ with os.fdopen(device, 'r+b', buffering=0) as stream:
         pending += data
         while b'\n' in pending:
             line, pending = pending.split(b'\n', 1)
+            reply_id = None
             try:
                 request = json.loads(line)
+                if isinstance(request, dict) and 'id' in request:
+                    reply_id = request['id']
                 if 'host_epoch' in request:
                     epoch = float(request['host_epoch'])
                     if not 1700000000 < epoch < 4100000000:
@@ -40,18 +43,16 @@ with os.fdopen(device, 'r+b', buffering=0) as stream:
                     if result.returncode == 0:
                         Path('/run/workspace-host-time-ready').write_text(str(epoch))
                     reply = {'clock_set': result.returncode == 0}
-                    payload = json.dumps(reply).encode() + b'\n'
-                    while payload:
-                        written = stream.write(payload)
-                        payload = payload[written:]
-                    continue
-                argv = request['argv']
-                if not isinstance(argv, list) or not all(isinstance(x, str) for x in argv):
-                    raise ValueError('Invalid argv')
-                result = subprocess.run(argv, capture_output=True, timeout=min(int(request.get('timeout',60)),1200))
-                reply = {'exit_code':result.returncode,'stdout':result.stdout.decode(errors='replace')[-1048576:],'stderr':result.stderr.decode(errors='replace')[-1048576:]}
+                else:
+                    argv = request['argv']
+                    if not isinstance(argv, list) or not all(isinstance(x, str) for x in argv):
+                        raise ValueError('Invalid argv')
+                    result = subprocess.run(argv, capture_output=True, timeout=min(int(request.get('timeout',60)),1200))
+                    reply = {'exit_code':result.returncode,'stdout':result.stdout.decode(errors='replace')[-1048576:],'stderr':result.stderr.decode(errors='replace')[-1048576:]}
             except Exception as exc:
                 reply = {'error':str(exc)}
+            if reply_id is not None:
+                reply['id'] = reply_id
             payload = json.dumps(reply).encode() + b'\n'
             while payload:
                 written = stream.write(payload)

@@ -18,11 +18,14 @@ A source-only isolated workspace for Claude on Apple Silicon macOS: a no-NIC Lin
 | 无网卡隔离 | Apple Virtualization.framework 运行 ARM64 Linux；无普通网卡、无共享目录；绕过代理的应用无法获得备用直连路径 |
 | 固定节点与出口核验 | 绑定节点地址和证书指纹；HTTP、SOCKS 出口 IP 必须一致，两个国家查询来源均须符合目标地区，检测通过才续租联网授权 |
 | 断线保护 | 节点失败时连接失败，不切换其他节点或 DIRECT；专用通道退出、暂停或租约过期时停止转发；监测进程停止后最多保留至当前租约截止 |
+| 出口状态浮标 | 窗口实时显示通过核验的出口地区、暂停或授权过期状态，不展示原始 IP 和错误日志 |
 | 一键暂停 | 单独暂停 Workspace 外网，保留虚拟机窗口和本地输入通道；不改宿主机日常分流规则 |
 | DNS / UDP / IPv6 收口 | DNS 经通道内 TLS DoH；只转发公开 IPv4 TCP；拒绝 UDP associate、IPv6 目标及私网目标 |
 | 保留 Mac 输入习惯 | 宿主机中文输入法提交、常用 ⌘ 快捷键映射、触控板/鼠标区分、可调滚轮倍率 |
+| 输入保护 | 中文输入没有收到确认时提示，拦截中键误粘贴，保留其他侧键 |
 | 文本与图片剪贴板 | 可选双向自动共享，方便从 Mac 复制文字或图片到虚拟机；公开版默认关闭，可以从菜单开启 |
 | SSH 私钥留在宿主机 | 可选、默认关闭；只允许列出明确选择的 Ed25519 公钥并请求签名，虚拟机不接收私钥 |
+| 可选宿主机离线构建 | 通过独立 SSH 密钥请求已核准的本机任务，断网构建、签名验包，Guest 只收到结构化回执。默认关闭 |
 | 源码与分项验收 | 提供通用源码、配置模板、构建和搭建工具；网络、真实输入设备及应用账号分别验收 |
 | 只读查看虚拟机家目录 | 宿主机经管理通道逐文件读取 `/home/browser`，以只读 WebDAV 挂载；不给虚拟机共享目录 |
 
@@ -39,13 +42,13 @@ SSH 集成转发的是**签名请求与结果**，用于 SSH 身份认证；它�
 3. [浏览器、Desktop、CLI 和扩展](docs/applications.md)：按供应商当前官方方式安装，在虚拟机内登录。
 4. [分项验收](docs/validation.md)：检查直连隔离、暂停恢复、原生沙箱和真实设备输入。
 5. [日常使用与更新](docs/operations.md)：启动、关闭、暂停、SSH 开关，以及组件变化后的复核。
-6. [脱敏和发布检查](docs/publication.md)：如何复用本仓库而不把自己的配置传上 GitHub。
+6. [宿主机离线构建](docs/offline-builder.md)提供通用示例、部署方法和撤销步骤。它与 SSH 密钥签名共享相互独立。
+7. [脱敏和发布检查](docs/publication.md)：如何复用本仓库而不把自己的配置传上 GitHub。
 
 基本构建检查（不会安装、启动虚拟机或修改网络）：
 
 ```sh
-git clone https://github.com/ookami-change/claude-Eden.git
-cd claude-Eden
+# 在已检出的仓库根目录运行
 python3 -m unittest discover -s tests -v
 python3 tools/check_publication.py
 # 仅 Apple Silicon Mac；需要 Xcode Command Line Tools
@@ -61,6 +64,7 @@ python3 tools/build_app.py
 ```text
 src/macos/       原生 VM 窗口、输入适配、虚拟套接字及租约执行
 src/host/        专用代理控制器、网关、监测、状态和可选 SSH 过滤
+src/builder/     可选 SSH 构建端点、受信输入快照、沙箱、回执与管理工具
 src/guest/       Linux 代理桥、维护/输入/剪贴板通道、systemd 单元和启动器
 tools/          本地配置生成、镜像组装、编译、安装、检查和发布扫描
 examples/       无真实凭据的模板
