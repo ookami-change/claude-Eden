@@ -273,6 +273,47 @@ class Controls(unittest.TestCase):
         self.assertTrue(all(p.exists() for p in (busy, code, secret)))
         self.assertGreater(care.usage(self.base, self.base)['packages'], 0)
 
+    def test_read_only_estimate_never_opens_package_or_confirm(self):
+        sample = self.base/'sample_1_all.deb'
+        sample.write_bytes(b'!<arch>\ntest')
+        os.utime(sample, (1, 1))
+        with patch.object(os, 'open', wraps=os.open) as opened:
+            estimate = care.packages(folder=self.base, estimate=True)
+            self.assertEqual(opened.call_count, 1)
+            self.assertEqual(opened.call_args.args[0], self.base)
+        self.assertEqual(estimate, dict(estimate=True, count=1, bytes=sample.stat().st_size))
+        with self.assertRaises(ValueError):
+            care.packages('a'*64, self.base, estimate=True)
+        self.policy()
+        with patch.object(panel, 'runtime'), patch.object(panel, 'compatible'), \
+                patch.object(panel, 'guest', return_value=estimate) as request:
+            reply = panel.perform('packages')
+            request.assert_called_once_with(panel.CARE+['package-estimate'], 30)
+            self.assertNotIn('confirm', reply)
+            self.assertIn('只读预览', reply['text'])
+            self.assertFalse(panel.perform('cleanup', 'a'*64)['ok'])
+            self.assertEqual(request.call_count, 1)
+            self.policy(cleanup=True)
+            request.return_value = dict(count=1, bytes=100, digest='a'*64)
+            self.assertEqual(panel.perform('packages')['confirm'], 'a'*64)
+            self.policy(cleanup=False)
+            self.assertFalse(panel.perform('cleanup', 'a'*64)['ok'])
+            self.assertEqual(request.call_count, 2)
+            self.assertTrue(sample.exists())
+
+    def test_builder_guidance_does_not_issue_grant(self):
+        self.policy()
+        with patch.object(panel.mac_login, 'approved', return_value=True):
+            reply = panel.perform('build', 'on')
+            self.assertFalse(reply['ok'])
+            self.assertIn('受信快照', reply['text'])
+            self.assertIn('workspace-mac', reply['text'])
+        with patch.object(panel, 'selected', return_value='sample'):
+            self.assertIn('任务未获准', panel.perform('build', 'on')['text'])
+            self.policy(tasks=['sample'])
+            self.assertIn('未检测到离线构建服务', panel.perform('build', 'on')['text'])
+        self.assertFalse(access.token('build'))
+
     @unittest.skipUnless(sys.platform == 'linux', 'Linux file leases')
     def test_linux_open_file(self):
         (self.base/'lock').touch()

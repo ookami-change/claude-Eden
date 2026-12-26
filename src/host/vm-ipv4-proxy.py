@@ -182,10 +182,14 @@ class Gateway(socketserver.BaseRequestHandler):
                 method, target, version = lines[0].split(' ', 2)
                 if method.upper() == 'CONNECT':
                     uri = urlsplit('//' + target)
-                    if target == 'workspace-agent.invalid:22':
+                    if target in ('workspace-agent.invalid:22', 'workspace-mac.invalid:22'):
                         if initial:
                             raise ValueError('Pipelined agent messages are not accepted')
                         ticket = _agent_filter.authorize_http(lines)
+                        if target == 'workspace-mac.invalid:22':
+                            import mac_login
+                            mac_login.serve(self.request, ticket)
+                            return
                         self.request.sendall(b'HTTP/1.1 200 Connection established\r\n\r\n')
                         connected = True
                         _agent_filter.serve(self.request, ticket)

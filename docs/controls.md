@@ -1,6 +1,6 @@
 # Claude 工作环境与权限 · 0.2.0
 
-在 Workspace VM 应用菜单打开「Claude 工作环境与权限…」。概览按需刷新。紧急关闭也在应用菜单中独立提供。管理请求始终由 Mac 发起，Guest 不会获得宿主机文件访问、命令行或通用 RPC 接口。
+在 Workspace VM 应用菜单打开「Claude 工作环境与权限…」。概览按需刷新。紧急关闭也在应用菜单中独立提供。管理请求始终由 Mac 发起，默认不提供宿主机命令行。单独配对的 [Mac 账号登录](operations.md#mac-login) 允许 Guest 执行本机命令并访问该用户的文件。
 
 ## 权限和开关
 
@@ -12,7 +12,7 @@
 | `ssh` | 布尔值。开启前仍需按[操作说明](operations.md)选择密钥、配置专用服务 |
 | `tasks` | 0 到 32 个互异的已审核任务名，匹配 `[a-z][a-z0-9-]{0,39}`。示例仅需 `["hello"]` |
 | `clipboard` | 以 Mac 为参照。off 禁用，out 仅发，in 仅收，both 允许在面板显式选择任一方向或双向 |
-| `cleanup` | 布尔值。放行 APT 清理预览与确认 |
+| `cleanup` | 布尔值。关闭时只按文件元数据估算，不提供确认按钮。开启后检查归档和占用状态，每次删除都需在面板确认 |
 | `templates` | 布尔值。放行安装和撤销，预览无需开启 |
 | `extension` | 布尔值。允许读取本地可选状态文件，不启动服务 |
 
@@ -31,12 +31,12 @@ CONTROL="$HOME/Library/Application Support/WorkspaceVM/isolated-vm/dashboard.py"
 
 | 项 | 实现 | 使用和验收 |
 | --- | --- | --- |
-| F01 | `src/macos/workspace-panel.h`、`src/host/dashboard.py` | SSH、构建分别开启或关闭，授权与服务运行状态分开显示。SSH 还需要有效外网租约。面板不会安装服务 |
+| F01 | `src/macos/workspace-panel.h`、`src/host/dashboard.py` | SSH、构建分别开启或关闭，授权与服务运行状态分开显示。SSH 还需要有效外网租约。面板不会安装服务。单独完成 Mac 账号配对后，SSH 开关也控制登录 |
 | F02 | `src/host/access.py` | 校验权限模板。改变一个类型或加入重复字段应拒绝 |
 | F03 | `workspace-guest-check.py --summary`、`dashboard.network` | 核对硬件、仅回环、直连 TCP/UDP、直连 DNS、主机其他端口、内网和回环 CONNECT 拒绝。经现有网关解析域名，比较 HTTP/SOCKS 和两个地区来源与租约的出口摘要。租约过期、超时或无法检查须单列 |
 | F04 | `src/builder/worker.py`、`probe.py` | 「沙箱自检」在临时目录创建独立文件和 Unix socket。父子进程各 9 项必须得到权限拒绝。可单独运行 `python3 -IB src/builder/manage.py self-test`，无需配对或实际构建 |
 | F05 | `access.audit`、SSH 过滤器、构建调度器、面板 | 「审计」倒序显示最近 256 条，只有秒级时间、操作、结果、固定原因。文件 `audit.json` 原子更新，权限 0600。构建按任务记录，跳过传输轮询。检查拒绝事件中没有原始正文 |
-| F06 | `src/guest/workspace-care.py` | 分类显示 Guest 文件系统及 APT、Chrome、pip、Go 缓存。清理只处理下文的安装包。确认前可取消 |
+| F06 | `src/guest/workspace-care.py` | 分类显示 Guest 文件系统及 APT、Chrome、pip、Go 缓存。清理只处理下文的安装包。确认前可取消。只读估算最多统计 128 个候选项，可能含正在使用或无效的包 |
 | F07 | `dashboard.tool_versions` | 从常规安装位置的可执行文件和版本元数据识别 Xcode、Go、Flutter、Java。不执行 SDK，不下载。自定义目录可能未检测到。检测结果不会扩大 Apple 构建沙箱 |
 | F08 | `snapshot.py`、`manage.py select`、`broker.py` | 在 Mac 选择多个受信项目中的一个。Guest 只能请求选中且列入权限文件的任务，详见[离线构建](offline-builder.md) |
 | F09 | `workspace-panel.h`、`workspace-clipboard.py` | 独立 v2 Virtio 控制台。双方只在授权方向处理新内容，旧 SPICE 偏好不迁移。文本与 PNG 上限各 4 MiB，Mac 可转换部分 TIFF。用无敏感信息样本测试四种模式及重启 |

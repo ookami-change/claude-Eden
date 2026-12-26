@@ -76,7 +76,7 @@ def stage(profile, installed, output):
         host, guest = root/'host', root/'guest'
         host.mkdir(parents=True)
         guest.mkdir()
-        for name in ('access.py', 'dashboard.py', 'vm-ipv4-proxy.py',
+        for name in ('access.py', 'dashboard.py', 'mac_login.py', 'vm-ipv4-proxy.py',
                      'workspace-ssh-agent.py', 'workspace-ssh-filter.py'):
             (host/name).write_text(render('host/'+name, profile))
         for name in ('offline.sb', 'snapshot.py', 'worker.py', 'probe.py'):
@@ -85,6 +85,8 @@ def stage(profile, installed, output):
                      'workspace-clipboard.py', 'workspace-care.py', 'workspace-guest-check.py'):
             target = 'workspace-panel-check.py' if name == 'workspace-guest-check.py' else name
             (guest/target).write_text(render('guest/'+name, profile))
+        # Optional pairing material stays outside the normal Guest upgrade set.
+        (root/'workspace-mac').write_text(render('guest/workspace-mac.py', profile))
         service = 'workspace-clipboard-agent.service'
         shutil.copyfile(REPO/'src/guest/systemd'/service, guest/service)
         app = root/installed.name

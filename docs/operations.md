@@ -105,3 +105,13 @@ python3 -B -c "from tools.guest import put; put('src/guest/workspace-console-mai
 1. 保留宿主机应用的原代理端口、配置、进程和启动器。按需为当前用户注册生成的独立 LaunchAgent。它核对原内核、配置及沙箱哈希，等待已存在的同一进程退出，此后由 launchd 维持服务。监听者不符时拒绝启动。仅在需要登录后持续联网时注册。
 2. 备份并复核后，为 VM 切换独立配置、端口、DNS 监听、控制套接字和控制器。先撤销旧租约并停止 VM 转发与监测，勿调用仍共享代理的旧停止入口。面板升级配置中将 `vm_core` 指向 VM 新代理，`proxy` 保留 Guest 和 VSock 原端口。两边可使用同一个固定上游，各自建立连接。共同上游和物理网络故障仍会影响两边。
 3. 检查 VM 沙箱禁止访问宿主应用代理。验证暂停、关机时 VM 转发及其代理均退出，宿主代理 PID、HTTP 和 SOCKS 请求连续可用。复核完整性及固定出口后恢复 VM。回退应用时保留已验证的分离配置，勿把旧共用 PID 恢复给 VM。
+
+<a id="mac-login"></a>
+## 可选的 Mac 账号登录
+
+默认没有配对。**仅适用于完全信任的虚拟机。** [安全说明](../SECURITY.md)列出对文件、凭据和隔离的影响。只需固定构建时，优先采用[受信快照](offline-builder.md)。登录与「开启构建」无关。
+
+1. 先安装、核验同版宿主机组件和 v2 Guest，配置 SSH 签名桥，确认专用出口及网络隔离正常。检查两个系统自带的 OpenSSH。使用对应安装端口的 `src/guest/workspace-mac.py`，经受信维护通道放到 Guest 的 `/usr/local/bin/workspace-mac`，由 root 持有，模式 0755。兼容版暂存工具在输出顶层提供匹配的 `workspace-mac`，不会自动安装。
+2. 在 Mac 的已核验版本目录运行 `/usr/bin/python3 -IB tools/pair_mac_login.py --allow-current-user`。非默认布局须额外指定经核实的 `--runtime`。只交换公钥。既有配对不会被替换。失败后先检查两端目录，再决定是否归档或重新配对。
+3. Mac 面板中开启 SSH。在 Guest 运行 `workspace-mac 'pwd'`，也可用 `ssh -F /home/browser/.local/share/workspace-mac/config workspace-mac 'pwd'`。必须提供非交互式命令。客户端禁用个人代理与端口转发，固定服务器公钥。Mac 在专用网关的已连接套接字上调用系统 OpenSSH，禁用密码、管理员登录、TTY 和转发。不会开启系统远程登录或新增 SSH 监听。命令继承网关网络限制，环境和可用路径可能与桌面终端不同。登录审计记录连接和撤权，不记录完整命令和输出。
+4. 「关闭 SSH」同时停用登录与签名。紧急关闭会撤销当前授权。恢复后仍需主动开启 SSH，VM 网络暂停时登录不可用。单独取消账号配对许可用 `/usr/bin/python3 -IB tools/pair_mac_login.py --revoke`，保留两端配对文件以供复核。撤销后重新开启 SSH 不会恢复登录。两端目录为 Mac 私有安装目录下的 `mac-login` 和 Guest 的 `~/.local/share/workspace-mac`。

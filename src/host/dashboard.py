@@ -13,6 +13,7 @@ import time
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import access
+import mac_login
 import vmctl
 from access import require
 
@@ -26,6 +27,28 @@ UPGRADE = '版本不兼容，请用旧版宿主机更新 Guest，再成套升级
 CAPS = {'ssh': 'SSH 签名', 'build': '离线构建', 'clipboard': '剪贴板'}
 ERROR = dict(locked='已紧急关闭', policy='权限文件未放行', stale='预览已失效，请重新检查',
              invalid='配置或响应无效', unavailable=UNKNOWN, incompatible=UPGRADE)
+
+
+class SetupError(PermissionError):
+    """Allow only static guidance in the panel. Keep audit reasons bounded."""
+    def __init__(self, reason, hint):
+        super().__init__(reason)
+        self.hint = hint
+
+
+def require_builder():
+    tasks = access.policy()['tasks']
+    task = selected()
+    if not task:
+        hint = ('离线构建尚未配置受信快照。请在 Mac 上先选择已审核的项目，'
+                '将任务名加入 permissions.json 的 tasks，再配对并启动构建服务。')
+        if mac_login.approved():
+            hint += '\n已单独配置 Mac 账号登录。开启 SSH 并联网后，可在虚拟机运行 workspace-mac \'pwd\'，无需开启构建。'
+        raise SetupError('policy', hint)
+    if task not in tasks:
+        raise SetupError('policy', '所选快照的任务未获准。请在 Mac 上核对 permissions.json 的 tasks。')
+    if not service_running():
+        raise SetupError('unavailable', '未检测到离线构建服务。请在 Mac 上核对配对并启动服务。')
 
 
 def optional(fn, default=UNKNOWN):
@@ -188,7 +211,8 @@ def health():
     compatible_now = optional(lambda: compatible(info), False) if not locked else False
     version = ('匹配 v2' if compatible_now else UNKNOWN if not info or locked else '未确认，请检查 Guest v2')
     allowed = '已授权' if access.token('build', task) and task else '未授权'
-    ssh = '已授权' if access.token('ssh') else '未授权'
+    ssh_active = bool(access.token('ssh'))
+    ssh = '已授权' if ssh_active else '未授权'
     clip = info.get('clipboard_mode')
     task_status = ('服务运行中' if service_running() else '服务未确认') if task else MISSING
     rows = [
@@ -197,6 +221,9 @@ def health():
         '面板 0.2.0    ·    Guest 维护 / 管理 '+version,
         '输入协议 v1    ·    剪贴板 / 签名 / 构建要求 v2，连接时分别校验',
         'SSH 签名    '+ssh+'    ·    凭据 '+optional(credentials),
+        'Mac 账号登录    '+(('已授权' if ssh_active else '已关闭')+
+                       '    ·    使用当前 Mac 用户，受 SSH 开关和专用网络控制'
+                       if mac_login.approved() else '未授权'),
         '离线构建    '+(task or MISSING)+'    ·    '+allowed+'    ·    '+task_status,
         '剪贴板    '+MODE.get(clip, UNKNOWN)+'    ·    策略上限 '+MODE.get(cfg.get('clipboard'), UNKNOWN),
         '协作服务    '+optional(extension),
@@ -247,8 +274,7 @@ def execute(action, arg=None):
             if action == 'ssh':
                 require(access.read(access.BASE/'ssh-access.json')['keys'], 'unavailable')
             elif action == 'build':
-                require(selected() in access.policy()['tasks'], 'policy')
-                require(service_running(), 'unavailable')
+                require_builder()
             compatible(runtime())
         before = (access.BASE/'permissions.json').lstat() if action == 'clipboard' and arg != 'off' else None
         access.change(action, arg if action == 'clipboard' else arg == 'on')
@@ -258,7 +284,8 @@ def execute(action, arg=None):
             stamp = (access.BASE/'permissions.json').lstat()
             require((stamp.st_ino, stamp.st_ctime_ns) == (before.st_ino, before.st_ctime_ns), 'stale')
             return dict(text='剪贴板    '+MODE[arg], stamp=[str(stamp.st_ino), str(stamp.st_ctime_ns), grant])
-        return CAPS[action]+'    '+(MODE[arg] if action == 'clipboard' else '已授权' if arg == 'on' else '已关闭')
+        label = 'SSH 签名与 Mac 账号登录' if action == 'ssh' and mac_login.approved() else CAPS[action]
+        return label+'    '+(MODE[arg] if action == 'clipboard' else '已授权' if arg == 'on' else '已关闭')
     require(not access.locked(), 'locked')
     info = runtime()
     compatible(info)
@@ -267,7 +294,14 @@ def execute(action, arg=None):
     if action == 'disk':
         return disk()
     if action in ('packages', 'cleanup'):
-        require(access.policy()['cleanup'], 'policy')
+        if not access.policy()['cleanup']:
+            if action == 'cleanup':
+                raise SetupError('policy', '删除权限未开启，未删除任何文件。')
+            data = guest(CARE+['package-estimate'], 30)
+            count = data['count']
+            require(data.get('estimate') is True and type(count) is int and 0 <= count <= 128)
+            return (f"只读预览    超过 30 天的 APT 候选包    {count} 个    "+amount(data['bytes'])+
+                    '\n删除权限未开启。仅按文件信息估算，尚未检查归档头及占用状态。')
         if action == 'cleanup':
             require(type(arg) is str and re.fullmatch('[0-9a-f]{64}', arg), 'stale')
         data = guest(CARE+[action]+([arg] if action == 'cleanup' else []), 30)
@@ -276,6 +310,8 @@ def execute(action, arg=None):
         summary = f"超过 30 天的闲置 APT 包    {count} 个    "+amount(data['bytes'])
         if action == 'packages' and count:
             return dict(text=summary, confirm=data['digest'])
+        if action == 'packages':
+            return summary+'\n没有可安全清理的安装包，未删除任何文件。'
         return summary
     if action in ('preview', 'install', 'undo'):
         if action != 'preview':
@@ -304,6 +340,8 @@ def perform(action, arg=None):
         reason = str(exc) if isinstance(exc, PermissionError) and str(exc) in ERROR else 'unavailable'
         if op in access.OPERATIONS:
             optional(lambda: access.audit(op, 'denied' if isinstance(exc, PermissionError) else 'failed', reason))
+        if isinstance(exc, SetupError):
+            return dict(ok=False, text=exc.hint)
         return dict(ok=False, text=ERROR[reason]+'。请检查组件版本、权限与当前状态。')
 
 

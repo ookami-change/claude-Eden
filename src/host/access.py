@@ -14,7 +14,7 @@ BASE = Path.home()/'Library/Application Support/WorkspaceVM'
 DEFAULT = dict(version=1, ssh=False, tasks=[], clipboard='off', cleanup=False, templates=False, extension=False)
 MODES = ('off', 'out', 'in', 'both')
 OPERATIONS = frozenset('ssh sign list build status clipboard send receive cleanup disk templates install undo '
-                       'emergency restore network tools sandbox policy session export maintenance'.split())
+                       'emergency restore login network tools sandbox policy session export maintenance'.split())
 RESULTS = frozenset('ok denied failed started'.split())
 REASONS = frozenset('none policy locked unavailable invalid sensitive stale busy incompatible capability cancelled'.split())
 
