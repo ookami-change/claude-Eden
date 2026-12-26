@@ -95,6 +95,16 @@ def validate_config():
             self.stage()
         self.assertFalse(self.target.exists())
 
+    @unittest.skipUnless(sys.platform == 'darwin', 'macOS kqueue')
+    def test_wait_for_existing_process(self):
+        with subprocess.Popen(['/bin/sleep', '2']) as child:
+            with patch.object(host_proxy, 'checked', return_value=(20191, [])), \
+                    patch.object(host_proxy, 'existing', return_value=child.pid), \
+                    patch.object(host_proxy.os, 'execv') as launch:
+                host_proxy.run(self.base)
+                launch.assert_not_called()
+                self.assertEqual(child.wait(timeout=1), 0)
+
     def test_distinct_guest_transport(self):
         cfg = dict(directory='SampleVM', input='org.example.input', proxy=20191, gateway=20192,
                    country='JP', file_receiver=False, vm_core=20211)

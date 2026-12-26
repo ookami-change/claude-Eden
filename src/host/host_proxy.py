@@ -3,6 +3,7 @@
 Wait for the original instance without restarting it. After it exits, launchd
 supervises a new sandboxed process. No VM control commands or shared PID files.
 """
+from contextlib import closing
 import hashlib
 import json
 import os
@@ -60,7 +61,7 @@ def run(base):
     pid = existing(port, command)
     if pid:
         # Observe only. A PID race or a foreign listener causes a bounded launchd retry.
-        with select.kqueue() as queue:
+        with closing(select.kqueue()) as queue:
             event = select.kevent(pid, filter=select.KQ_FILTER_PROC,
                                   flags=select.KQ_EV_ADD | select.KQ_EV_ONESHOT,
                                   fflags=select.KQ_NOTE_EXIT)
