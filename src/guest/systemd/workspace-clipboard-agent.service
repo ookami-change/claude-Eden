@@ -5,6 +5,9 @@ ConditionPathExists=/dev/virtio-ports/org.workspacevm.clipboard.v2
 
 [Service]
 ExecStart=/usr/bin/python3 -IB /usr/local/lib/workspace-clipboard.py
+Group=browser
+RuntimeDirectory=workspace-attachments
+RuntimeDirectoryMode=0770
 Restart=always
 RestartSec=3
 CapabilityBoundingSet=CAP_SETUID CAP_SETGID

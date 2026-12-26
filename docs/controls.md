@@ -1,4 +1,4 @@
-# Claude 工作环境与权限 · 0.2.0
+# Claude 工作环境与权限 · 0.2.1
 
 在 Workspace VM 应用菜单打开「Claude 工作环境与权限…」。概览按需刷新。紧急关闭也在应用菜单中独立提供。管理请求始终由 Mac 发起，默认不提供宿主机命令行。单独配对的 [Mac 账号登录](operations.md#mac-login) 允许 Guest 执行本机命令并访问该用户的文件。
 
@@ -39,7 +39,7 @@ CONTROL="$HOME/Library/Application Support/WorkspaceVM/isolated-vm/dashboard.py"
 | F06 | `src/guest/workspace-care.py` | 分类显示 Guest 文件系统及 APT、Chrome、pip、Go 缓存。清理只处理下文的安装包。确认前可取消。只读估算最多统计 128 个候选项，可能含正在使用或无效的包 |
 | F07 | `dashboard.tool_versions` | 从常规安装位置的可执行文件和版本元数据识别 Xcode、Go、Flutter、Java。不执行 SDK，不下载。自定义目录可能未检测到。检测结果不会扩大 Apple 构建沙箱 |
 | F08 | `snapshot.py`、`manage.py select`、`broker.py` | 在 Mac 选择多个受信项目中的一个。Guest 只能请求选中且列入权限文件的任务，详见[离线构建](offline-builder.md) |
-| F09 | `workspace-panel.h`、`workspace-clipboard.py` | 独立 v2 Virtio 控制台。双方只在授权方向处理新内容，旧 SPICE 偏好不迁移。文本与 PNG 上限各 4 MiB，Mac 可转换部分 TIFF。用无敏感信息样本测试四种模式及重启 |
+| F09 | `workspace-panel.h`、`workspace-clipboard.py` | 独立 v2 Virtio 控制台。双方只在授权方向处理新内容，旧 SPICE 偏好不迁移。自动文本与 PNG 上限各 4 MiB。可选附件扩展 v1 使用同一方向授权，[手动粘贴](operations.md#把图片和文件贴到对话框)单批 32 MiB。用无敏感信息样本测试四种模式及重启 |
 | F10 | `ClipSafe`、`Session.offer` | 双端本地拦截疑似私钥、API 令牌、Bearer、密码赋值等，Mac 还跳过隐藏和临时类型。无正文落盘。正则有误报漏报，不识别图像中文字。禁止用真实秘密测试 |
 | F11 | `access.emergency`、原生控制台、签名过滤器、构建进程组、只读家目录服务 | 锁定后检查既有 SSH 连接失效、在建任务中断、编辑器输入集成和维护请求关闭、WebDAV 停止供数。重启后仍锁定。恢复后需重新授权 |
 | F12 | `dashboard.health` | 汇总网络租约、磁盘可用量、输入、专用 agent 加载状态、可选服务和版本。不会尝试登录 Claude、解锁凭据或读取个人认证信息 |
@@ -70,4 +70,4 @@ CONTROL="$HOME/Library/Application Support/WorkspaceVM/isolated-vm/dashboard.py"
 {"directory":"SampleVM","input":"org.example.input","proxy":20191,"gateway":20192,"country":"JP","file_receiver":false}
 ```
 
-仅在原 Guest 已有经过核对的 `workspace-file-receive` 时可启用文件兼容选项。需先允许 Mac → VM 再显式粘贴并确认。只处理普通文件，每批最多 200 个、32 MiB，递归时跳过隐藏项。文件内容不做凭据检测。面板用独立的 `workspace-panel-check.py` 保留旧验收入口。专用 SSH 开关改用权限文件与新授权，原开关状态需在验证后按需恢复。升级记录需注明远端提交、版本、备份和验收范围。
+仅在原 Guest 已有经过核对的 `workspace-file-receive` 时可启用文件兼容选项。该选项用于打开文件管理器及复制文件夹到 Workspace，含文件夹的选择仍需逐批确认。文件夹内只处理普通文件，每批最多 200 个、32 MiB，递归时跳过隐藏项。文件内容不做凭据检测。面板用独立的 `workspace-panel-check.py` 保留旧验收入口。专用 SSH 开关改用权限文件与新授权，原开关状态需在验证后按需恢复。升级记录需注明远端提交、版本、备份和验收范围。

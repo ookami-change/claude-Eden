@@ -1,3 +1,4 @@
+#import "workspace-attachments.h"
 // Imported after rootPath. AppKit owns the pasteboard; no SPICE fallback.
 static NSString *BaseFile(NSString *name) {
     return [rootPath.stringByDeletingLastPathComponent stringByAppendingPathComponent:name];
@@ -67,6 +68,10 @@ static NSArray *PolicyStamp(void) {
 @property NSTimeInterval readyUntil;
 @property NSTimeInterval nextPing;
 @property BOOL writing;
+@property BOOL attachments;
+@property(strong) WorkspacePaste *paste;
+- (void)tick;
+- (void)finishPaste:(BOOL)success;
 @property NSUInteger sequence;
 @property(strong) dispatch_queue_t actions;
 @end
@@ -106,11 +111,28 @@ static NSArray *PolicyStamp(void) {
             else if(errno!=EAGAIN && errno!=EINTR)break;
         }
         if(offset && offset<frame.length)write(fd,"\n",1);
-        if(message[@"data"])AuditEvent(@"send",offset==frame.length?@"ok":@"failed",offset==frame.length?@"none":@"cancelled");
-        dispatch_async(dispatch_get_main_queue(),^{self.writing=NO;});
+        if(message[@"data"] && !message[@"paste"])AuditEvent(@"send",offset==frame.length?@"ok":@"failed",offset==frame.length?@"none":@"cancelled");
+        dispatch_async(dispatch_get_main_queue(),^{
+            self.writing=NO;
+            if(!self.paste)return;
+            if([message[@"paste"]isEqual:self.paste.identifier] && offset!=frame.length)
+                [self finishPaste:NO];
+            else [self tick];
+        });
     }});
 }
+- (void)finishPaste:(BOOL)success {
+    WorkspacePaste *paste=self.paste;
+    if(!paste)return;
+    self.paste=nil;
+    BOOL ok=success && paste.sent && paste.current() && [self.session isEqual:paste.ticket] &&
+        ClipAllows(self.activeMode,@"out") && NSProcessInfo.processInfo.systemUptime<paste.deadline;
+    AuditEvent(@"send",ok?@"ok":@"failed",ok?@"none":@"cancelled");
+    paste.completion(ok);
+}
 - (void)disable {
+    self.attachments=NO;
+    [self finishPaste:NO];
     BOOL connected=self.session!=nil;
     self.mode=@"off";self.session=nil;self.stamp=nil;self.readyUntil=0;
     if(connected && !self.writing){
@@ -125,6 +147,9 @@ static NSArray *PolicyStamp(void) {
     if(self.readyUntil>0 && self.readyUntil<=NSProcessInfo.processInfo.systemUptime){
         [self disable];self.status.stringValue=@"剪贴板已断开，请重新授权";return;
     }
+    if(self.paste && (!self.paste.current() || !self.attachments ||
+       ![self.paste.ticket isEqual:self.session] || !ClipAllows(self.activeMode,@"out") ||
+       NSProcessInfo.processInfo.systemUptime>=self.paste.deadline))[self finishPaste:NO];
     if(self.writing)return;
     if([self.mode isEqual:@"in"] && self.readyUntil>0)self.change=NSPasteboard.generalPasteboard.changeCount;
     double now=NSProcessInfo.processInfo.systemUptime;
@@ -133,25 +158,22 @@ static NSArray *PolicyStamp(void) {
         [self transmit:@{@"v":@2,@"mode":self.mode,@"id":self.session}];
         return;
     }
+    if(self.paste){
+        NSDictionary *frame=[self.paste nextFrame];
+        if(frame)[self transmit:frame];
+        return;
+    }
     if(!ClipAllows(self.activeMode,@"out"))return;
     NSPasteboard *board=NSPasteboard.generalPasteboard;
     if(board.changeCount==self.change)return;
     self.change=board.changeCount;
     if([board.types containsObject:NSPasteboardTypeFileURL])return;
-    if([board.types containsObject:@"org.nspasteboard.ConcealedType"] ||
-       [board.types containsObject:@"org.nspasteboard.TransientType"]){
+    if(PrivatePasteboard(board)){
         AuditEvent(@"send",@"denied",@"sensitive");return;
     }
-    NSString *kind=@"text";
-    NSData *data=[[board stringForType:NSPasteboardTypeString] dataUsingEncoding:NSUTF8StringEncoding];
-    if(!data){
-        kind=@"png";data=[board dataForType:NSPasteboardTypePNG];
-        if(!data){
-            NSData *tiff=[board dataForType:NSPasteboardTypeTIFF];
-            if(tiff.length && tiff.length<=8*1024*1024)
-                data=[[[NSBitmapImageRep alloc]initWithData:tiff]representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
-        }
-    }
+    BOOL image=HasImage(board);
+    NSString *kind=image?@"png":@"text";
+    NSData *data=image?ClipboardPNG(board):[[board stringForType:NSPasteboardTypeString]dataUsingEncoding:NSUTF8StringEncoding];
     if(!data || board.changeCount!=self.change)return;
     if(!ClipSafe(kind,data)){
         AuditEvent(@"send",@"denied",@"sensitive");self.status.stringValue=@"已拦截疑似凭据或不支持的内容";return;
@@ -162,13 +184,20 @@ static NSArray *PolicyStamp(void) {
 - (void)receive:(NSDictionary*)msg {
     if(![msg isKindOfClass:NSDictionary.class] || ![msg[@"v"] isEqual:@2] ||
        ![self.session isEqual:msg[@"id"]] || !self.valid)return;
+    if(msg[@"paste"]){
+        if([msg[@"paste"]isEqual:self.paste.identifier] && (self.paste.sent || [msg[@"staged"]isEqual:@NO]))
+            [self finishPaste:[msg[@"staged"]isEqual:@YES]];
+        return;
+    }
     if([msg[@"ready"]isEqual:@YES]){
+        self.attachments=[msg[@"attachments"]isEqual:@1];
         if(self.readyUntil<=NSProcessInfo.processInfo.systemUptime){
             self.change=NSPasteboard.generalPasteboard.changeCount;
-            self.status.stringValue=@"剪贴板 v2 已连接";
+            self.status.stringValue=self.attachments && ClipAllows(self.mode,@"out")?@"剪贴板已连接 · 可直接粘贴附件":@"剪贴板 v2 已连接";
         }
         self.readyUntil=NSProcessInfo.processInfo.systemUptime+5;return;
     }
+    if(self.paste)return;
     if(!ClipAllows(self.activeMode,@"in")){AuditEvent(@"receive",@"denied",@"policy");return;}
     NSString *kind=msg[@"kind"],*encoded=msg[@"data"];
     NSData *data=[encoded isKindOfClass:NSString.class]?[[NSData alloc]initWithBase64EncodedString:encoded options:0]:nil;

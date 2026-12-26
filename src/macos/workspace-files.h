@@ -21,7 +21,7 @@
         }
         return YES;
     }
-    if(!S_ISREG(st.st_mode) || st.st_size<0 || st.st_size>32*1024*1024-*total)return NO;
+    if(!S_ISREG(st.st_mode) || st.st_size<0 || (NSUInteger)st.st_size>32*1024*1024-*total)return NO;
     *total+=(NSUInteger)st.st_size;
     [items addObject:@{@"url":url,@"name":name,@"size":@(st.st_size),@"inode":@(st.st_ino),@"device":@(st.st_dev)}];
     return YES;

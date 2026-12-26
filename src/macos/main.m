@@ -143,6 +143,7 @@ static void Relay(int a,int b) {
 @property NSUInteger mouseEventCount;
 @property NSUInteger copyShortcutCount;
 @property NSUInteger pasteShortcutCount;
+@property NSUInteger pasteGeneration;
 @property NSUInteger controlShortcutCount;
 @property(strong) NSMutableIndexSet *commandShortcutKeys;
 @property(strong) NSDictionary *lastScrollMetadata;
@@ -202,6 +203,9 @@ static void Relay(int a,int b) {
 }
 - (NSEvent*)prepareWorkspaceEvent:(NSEvent*)event {
     if(event.window!=self.window&&NSApp.keyWindow!=self.window)return event;
+    if(event.type==NSEventTypeKeyDown || event.type==NSEventTypeLeftMouseDown ||
+       event.type==NSEventTypeRightMouseDown || event.type==NSEventTypeOtherMouseDown)
+        self.pasteGeneration++;
     if(event.type==NSEventTypeScrollWheel){
         self.scrollEventCount++;
         BOOL trackpad=WorkspaceIsTrackpadEvent(event);
@@ -274,12 +278,73 @@ static void Relay(int a,int b) {
 #ifdef WORKSPACE_FILE_RECEIVER
 #include "workspace-files.h"
 #endif
+- (BOOL)pasteAttachments {
+    NSPasteboard *board=NSPasteboard.generalPasteboard;
+    NSInteger revision=board.changeCount;
+    BOOL files=[board.types containsObject:NSPasteboardTypeFileURL];
+    if(!files && !HasImage(board))return NO;
+    if(PrivatePasteboard(board)){
+        AuditEvent(@"send",@"denied",@"sensitive");return YES;
+    }
+    NSArray *urls=files?[board readObjectsForClasses:@[NSURL.class]
+        options:@{NSPasteboardURLReadingFileURLsOnlyKey:@YES}]:nil;
+#ifdef WORKSPACE_FILE_RECEIVER
+    // Only an explicit directory selection retains the old, confirmed save-to-Workspace flow.
+    for(NSURL *url in urls){
+        struct stat s;
+        if(!lstat(url.fileSystemRepresentation,&s) && S_ISDIR(s.st_mode))
+            return [self pasteSelectedFiles];
+    }
+#endif
+    if(!self.controls.attachments || !self.guestInputReady){
+        [self inputNotice:@"附件通道未就绪，请更新虚拟机剪贴板组件并重新开启 Mac → VM。"];return YES;
+    }
+    NSData *png=files?nil:ClipboardPNG(board);
+    if(board.changeCount!=revision || (files && !urls.count) || (!files && !png.length)){
+        [self inputNotice:@"剪贴板已更改或格式不受支持，请重新复制。"];return YES;
+    }
+    WorkspacePaste *paste=[WorkspacePaste new];
+    paste.identifier=NSUUID.UUID.UUIDString;
+    paste.ticket=self.controls.session;
+    paste.deadline=NSProcessInfo.processInfo.systemUptime+30;
+    NSUInteger generation=self.pasteGeneration;
+    __weak ConsoleHost *weakHost=self;
+    paste.current=^BOOL{
+        ConsoleHost *host=weakHost;
+        return host && host.pasteGeneration==generation && host.window.isKeyWindow &&
+            host.window.firstResponder==host.machineView && host.guestInputReady &&
+            host.vm.state==VZVirtualMachineStateRunning && board.changeCount==revision;
+    };
+    paste.completion=^(BOOL success){
+        ConsoleHost *host=weakHost;
+        if(success)[host sendInputPacket:@{@"op":@"paste"}];
+        else if(host.pasteGeneration==generation && host.window.isKeyWindow)
+            [host inputNotice:@"附件未粘贴，请检查焦点、剪贴板权限与大小。每批最多 200 个普通文件、共 32 MiB。"];
+    };
+    if(!paste.current())return YES;
+    self.controls.change=revision;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{@autoreleasepool{
+        BOOL prepared=[paste prepareFiles:urls image:png];
+        dispatch_async(dispatch_get_main_queue(),^{
+            ConsoleHost *host=weakHost;
+            if(!paste.current() || ![paste.ticket isEqual:host.controls.session] ||
+               !ClipAllows(host.controls.activeMode,@"out"))return;
+            if(!prepared || host.controls.paste){
+                AuditEvent(@"send",@"denied",@"invalid");paste.completion(NO);return;
+            }
+            host.controls.paste=paste;
+            [host.controls tick];
+        });
+    }});
+    return YES;
+}
+- (void)windowDidResignKey:(NSNotification *)notification { (void)notification; self.pasteGeneration++; }
 - (void)pasteGuestClipboard:(id)sender {
     if(self.vm.state!=VZVirtualMachineStateRunning)return;
     self.pasteShortcutCount++;
-#ifdef WORKSPACE_FILE_RECEIVER
-    if(ClipAllows(self.controls.activeMode,@"out") && [self pasteSelectedFiles])return;
-#endif
+    self.pasteGeneration++;
+    if(self.controls.paste)[self.controls finishPaste:NO];
+    if(ClipAllows(self.controls.activeMode,@"out") && [self pasteAttachments])return;
     if(self.guestInputReady){[self sendInputPacket:@{@"op":@"paste"}];return;}
     [self runGuestInputCommand:@[@"/usr/local/bin/workspace-input-bridge",@"paste"] completion:^(NSDictionary *result){
         if(![result[@"shortcut_sent"]boolValue])[self inputNotice:@"未能粘贴，请先点击虚拟机中的输入框并松开修饰键，再试一次。"];
@@ -417,7 +482,7 @@ static void Relay(int a,int b) {
     NSDictionary *r=[NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
     if(![r isKindOfClass:NSDictionary.class]){[self reply:@{@"error":@"Invalid request"} fd:fd];return;}
     NSString *op=r[@"op"];
-    if([op isEqual:@"status"]){[self reply:@{@"state":@(self.vm.state),@"network_devices":@(self.vm.networkDevices.count),@"shared_directories":@(self.vm.directorySharingDevices.count),@"transport":@"Virtio socket -> dedicated IPv4 gateway",@"socket_devices":@(self.vm.socketDevices.count),@"disk_caching_mode":@(self.rootDisk.cachingMode),@"disk_sync_mode":@(self.rootDisk.synchronizationMode),@"proxy_task_running":@(self.listener!=nil),@"memory_gib":@6,@"cpu_count":@4,@"input_version":@7,@"common_command_shortcuts":@YES,@"scroll_position_forwarding":@YES,@"private_input_channel_ready":@(self.guestInputReady),@"separate_input_responder":@(self.window.firstResponder==self.machineView),@"display_is_first_responder":@(self.window.firstResponder==self.machineView.displayView),@"last_input_ack":self.lastInputAck?:@{},@"application_event_router":@([NSApp isKindOfClass:WorkspaceApplication.class]),@"input_events":@{@"scroll":@(self.scrollEventCount),@"trackpad":@(self.trackpadEventCount),@"mouse":@(self.mouseEventCount),@"command_copy":@(self.copyShortcutCount),@"command_paste":@(self.pasteShortcutCount),@"command_control":@(self.controlShortcutCount),@"last_scroll":self.lastScrollMetadata?:@{}},@"host_input_method":@YES,@"copy_paste_shortcuts":@YES,@"trackpad_direction_correction":@(self.machineView.correctTrackpadDirection),@"control_version":@2,@"panel_ready":@(self.controls.panel!=nil),@"lease_live":@(BridgeAllowed()),@"automatic_clipboard_sharing":@(![self.controls.activeMode isEqual:@"off"]),@"clipboard_mode":self.controls.activeMode,@"wheel_multiplier":@(self.machineView.wheelMultiplier)} fd:fd];}
+    if([op isEqual:@"status"]){[self reply:@{@"state":@(self.vm.state),@"network_devices":@(self.vm.networkDevices.count),@"shared_directories":@(self.vm.directorySharingDevices.count),@"transport":@"Virtio socket -> dedicated IPv4 gateway",@"socket_devices":@(self.vm.socketDevices.count),@"disk_caching_mode":@(self.rootDisk.cachingMode),@"disk_sync_mode":@(self.rootDisk.synchronizationMode),@"proxy_task_running":@(self.listener!=nil),@"memory_gib":@6,@"cpu_count":@4,@"input_version":@7,@"common_command_shortcuts":@YES,@"scroll_position_forwarding":@YES,@"private_input_channel_ready":@(self.guestInputReady),@"separate_input_responder":@(self.window.firstResponder==self.machineView),@"display_is_first_responder":@(self.window.firstResponder==self.machineView.displayView),@"last_input_ack":self.lastInputAck?:@{},@"application_event_router":@([NSApp isKindOfClass:WorkspaceApplication.class]),@"input_events":@{@"scroll":@(self.scrollEventCount),@"trackpad":@(self.trackpadEventCount),@"mouse":@(self.mouseEventCount),@"command_copy":@(self.copyShortcutCount),@"command_paste":@(self.pasteShortcutCount),@"command_control":@(self.controlShortcutCount),@"last_scroll":self.lastScrollMetadata?:@{}},@"host_input_method":@YES,@"copy_paste_shortcuts":@YES,@"trackpad_direction_correction":@(self.machineView.correctTrackpadDirection),@"control_version":@2,@"panel_ready":@(self.controls.panel!=nil),@"lease_live":@(BridgeAllowed()),@"automatic_clipboard_sharing":@(![self.controls.activeMode isEqual:@"off"]),@"clipboard_mode":self.controls.activeMode,@"attachment_version":@(self.controls.attachments?1:0),@"wheel_multiplier":@(self.machineView.wheelMultiplier)} fd:fd];}
     else if([op isEqual:@"input-settings"]){
         NSNumber *gain=r[@"wheel_multiplier"],*correct=r[@"trackpad_direction_correction"];
         if((gain&&(![gain isKindOfClass:NSNumber.class]||![@[@1,@2,@4,@8]containsObject:gain]))||
