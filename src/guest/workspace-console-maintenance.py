@@ -43,10 +43,17 @@ with os.fdopen(device, 'r+b', buffering=0) as stream:
                     epoch = float(request['host_epoch'])
                     if not 1700000000 < epoch < 4100000000:
                         raise ValueError('Invalid host time')
-                    result = subprocess.run(['/bin/date','-u','-s','@'+str(epoch)], capture_output=True, timeout=5)
-                    if result.returncode == 0:
-                        Path('/run/workspace-host-time-ready').write_text(str(epoch))
-                    reply = {'clock_set': result.returncode == 0}
+                    offset = epoch - time.time()
+                    adjusted = abs(offset) > 2
+                    ok = True
+                    if adjusted:
+                        result = subprocess.run(['/bin/date', '-u', '-s', '@'+format(epoch, '.3f')],
+                                                capture_output=True, timeout=5)
+                        ok = result.returncode == 0
+                    if ok:
+                        Path('/run/workspace-host-time-ready').write_text(json.dumps(dict(
+                            host_epoch=epoch, offset_seconds=round(offset, 3), adjusted=adjusted)))
+                    reply = dict(clock_set=ok, adjusted=adjusted)
                 else:
                     argv = request['argv']
                     if not isinstance(argv, list) or not all(isinstance(x, str) for x in argv):

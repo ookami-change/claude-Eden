@@ -61,3 +61,13 @@ CONTROL="$HOME/Library/Application Support/WorkspaceVM/isolated-vm/dashboard.py"
 2. 用匹配旧 Guest 的宿主机更新 Guest，按[维护升级](operations.md#维护协议升级)分块传送。除维护脚本外，更新 `src/guest` 的检查、管理、剪贴板、SSH 脚本到 `/usr/local/lib/`，更新同名 systemd 单元。准备 `python3-gi` 和 `gir1.2-gtk-3.0`，停用旧 SPICE 通道。最后替换维护脚本，不在旧宿主机下重启它。
 3. 正常关闭 VM，按[维护规程](operations.md#升级或修改配置)成套更新 arm64 应用和宿主机脚本，含 `install_host.py` 列出的独立探针文件。为新增权限文件使用全关闭模板。禁止用新安装工具覆盖旧环境。维护、管理、剪贴板、签名桥和 SSH 构建帧使用 v2，输入仍为 v1。旧构建客户端要重新 pair 并核对原公钥，重新 start 后再授权。
 4. 在测试实例重新验收组件哈希及暂停恢复。逐项复核输入、剪贴板、签名、真实双端构建与紧急锁定。失败时先停机，整体恢复配套备份。勿关闭协议校验或绕过原有验收记录。
+
+### 兼容旧安装的离线暂存
+
+已核对基础版本、应用标识、固定网关和输入端口的维护者可用 `python3 tools/build_panel_upgrade.py PROFILE INSTALLED_APP OUTPUT` 从已发布提交编译。工具验证现有签名，只继承应用元数据与图标，在全新目录生成签名应用、host 与 guest。不会修改安装、启动虚拟机或授予任何权限。示例本地配置如下，实际值请从已核实的原安装获取，勿提交到仓库。
+
+```json
+{"directory":"SampleVM","input":"org.example.input","proxy":20191,"gateway":20192,"country":"JP","file_receiver":false}
+```
+
+仅在原 Guest 已有经过核对的 `workspace-file-receive` 时可启用文件兼容选项。需先允许 Mac → VM 再显式粘贴并确认。只处理普通文件，每批最多 200 个、32 MiB，递归时跳过隐藏项。文件内容不做凭据检测。面板用独立的 `workspace-panel-check.py` 保留旧验收入口。专用 SSH 开关改用权限文件与新授权，原开关状态需在验证后按需恢复。升级记录需注明远端提交、版本、备份和验收范围。

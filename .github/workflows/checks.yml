@@ -25,6 +25,7 @@ jobs:
           mkdir -p build
           xcrun clang -fobjc-arc -fblocks -Wall -Wextra -mmacosx-version-min=15.0 -framework Cocoa -framework Virtualization src/macos/main.m -o build/workspace-vm
           xcrun clang -fobjc-arc -fblocks -mmacosx-version-min=15.0 -framework Cocoa -framework Virtualization tests/native-input.m -o build/test-input
+          xcrun clang -fobjc-arc -fblocks -mmacosx-version-min=15.0 -framework Cocoa -framework Virtualization tests/native-panel.m -o build/test-panel
       - name: Check memory on a persistent local relay
         run: |
           mkdir -p build/relay/bin

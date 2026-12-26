@@ -137,6 +137,7 @@ static NSArray *PolicyStamp(void) {
     NSPasteboard *board=NSPasteboard.generalPasteboard;
     if(board.changeCount==self.change)return;
     self.change=board.changeCount;
+    if([board.types containsObject:NSPasteboardTypeFileURL])return;
     if([board.types containsObject:@"org.nspasteboard.ConcealedType"] ||
        [board.types containsObject:@"org.nspasteboard.TransientType"]){
         AuditEvent(@"send",@"denied",@"sensitive");return;
@@ -245,7 +246,7 @@ static NSArray *PolicyStamp(void) {
 - (void)choose:(NSButton*)sender {
     [self run:[sender.identifier componentsSeparatedByString:@" "]];
 }
-- (void)show:(id)sender {
+- (void)preparePanel {
     if(!self.panel){
         self.panel=[[NSPanel alloc]initWithContentRect:NSMakeRect(0,0,710,568)
             styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable backing:NSBackingStoreBuffered defer:NO];
@@ -284,6 +285,9 @@ static NSArray *PolicyStamp(void) {
         self.report.verticallyResizable=YES;self.report.autoresizingMask=NSViewWidthSizable;
         scroll.documentView=self.report;[view addSubview:scroll];
     }
+}
+- (void)show:(id)sender {
+    [self preparePanel];
     [self.panel makeKeyAndOrderFront:nil];[self run:@[@"health"]];
 }
 - (void)panic:(id)sender {

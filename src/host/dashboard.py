@@ -83,6 +83,8 @@ def lease():
     if data['allowed'] is not True or data['valid_until_epoch'] <= time.time():
         return None
     verified = data['verification']
+    if 'country' not in verified and verified.get('cloudflare_country') == verified.get('country_is'):
+        verified['country'] = verified.get('country_is')
     if verified['http_socks_same_exit'] is True:
         return verified
 
@@ -192,7 +194,7 @@ def health():
     rows = [
         '宿主机集成    '+('紧急锁定' if locked else '可管理')+'    ·    权限文件 '+(
             '有效' if cfg else MISSING if not (access.BASE/'permissions.json').exists() else '无效，拒绝授权'),
-        '宿主机 0.2.0    ·    Guest 维护 / 管理 '+version,
+        '面板 0.2.0    ·    Guest 维护 / 管理 '+version,
         '输入协议 v1    ·    剪贴板 / 签名 / 构建要求 v2，连接时分别校验',
         'SSH 签名    '+ssh+'    ·    凭据 '+optional(credentials),
         '离线构建    '+(task or MISSING)+'    ·    '+allowed+'    ·    '+task_status,

@@ -112,7 +112,8 @@ if __name__=='__main__':
     if op=='run':run()
     elif op in ['enable','disable']:
         try:
-            access.require(op=='disable' or read_config()['keys'], 'unavailable')
+            cfg=read_config()
+            access.require(op=='disable' or cfg['keys'], 'unavailable')
             access.change('ssh', op=='enable')
             access.audit('ssh','ok')
         except Exception:
