@@ -92,7 +92,11 @@ def rejected(target):
     try:
         with socket.create_connection(('127.0.0.1', 18791), timeout=5) as sock:
             sock.sendall(('CONNECT '+target+' HTTP/1.1\r\nHost: '+target+'\r\n\r\n').encode())
-            return sock.makefile('rb').readline(128).startswith(b'HTTP/1.1 502 ')
+            with sock.makefile('rb') as stream:
+                response = stream.readline(128)
+            # The paused VSock transport can close before the gateway replies.
+            # Only a gateway response provides evidence about its target policy.
+            return response.startswith(b'HTTP/1.1 502 ') if response else None
     except OSError:
         return None
 

@@ -1,4 +1,5 @@
 """Disposable control plane fixtures. Never connect to a VM, a real clipboard, or a service."""
+import ast
 import base64
 from contextlib import nullcontext
 import json
@@ -129,6 +130,20 @@ class Controls(unittest.TestCase):
         self.assertNotIn('sensitive', output)
         self.assertNotIn('private', output)
         self.assertEqual((self.base/'audit.json').stat().st_mode & 0o777, 0o600)
+
+    def test_paused_gateway_eof_is_unavailable(self):
+        # Load the probe alone, without running the Guest script's live network tests.
+        path = ROOT/'src/guest/workspace-guest-check.py'
+        body = ast.parse(path.read_bytes()).body
+        probe = next(n for n in body if isinstance(n, ast.FunctionDef) and n.name == 'rejected')
+        sock = MagicMock()
+        context = {'socket': sock}
+        exec(compile(ast.Module(body=[probe], type_ignores=[]), str(path), 'exec'), context)
+        stream = sock.create_connection.return_value.__enter__.return_value.makefile.return_value
+        for response, expected in [(b'', None), (b'HTTP/1.1 502 Blocked', True),
+                                   (b'HTTP/1.1 200 Connection established', False)]:
+            stream.__enter__.return_value.readline.return_value = response
+            self.assertIs(context['rejected']('127.0.0.1:80'), expected)
 
     def test_network_strict_redaction(self):
         info = dict(lease_live=True, network_devices=0, shared_directories=0, socket_devices=1)
