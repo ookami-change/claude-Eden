@@ -18,7 +18,7 @@ from build_relay_update import BINARY, compile_host
 
 def validate(profile):
     fields = {'directory', 'input', 'proxy', 'gateway', 'country', 'file_receiver'}
-    if not isinstance(profile, dict) or profile.keys() != fields:
+    if not isinstance(profile, dict) or set(profile) not in (fields, fields | {'vm_core'}):
         raise ValueError('Unexpected profile fields')
     for field, pattern in [('directory', '[A-Za-z][A-Za-z0-9_-]{0,39}'),
                            ('input', '[A-Za-z][A-Za-z0-9.-]{2,90}'),
@@ -26,8 +26,10 @@ def validate(profile):
         if not isinstance(profile[field], str) or not re.fullmatch(pattern, profile[field]):
             raise ValueError(field)
     ports = [profile['proxy'], profile['gateway']]
-    if not all(type(v) is int and 1024 <= v <= 65535 for v in ports) or ports[0] == ports[1]:
-        raise ValueError('Expected two distinct unprivileged TCP ports')
+    if 'vm_core' in profile:
+        ports.append(profile['vm_core'])
+    if not all(type(v) is int and 1024 <= v <= 65535 for v in ports) or len(set(ports)) != len(ports):
+        raise ValueError('Expected distinct unprivileged TCP ports')
     if type(profile['file_receiver']) is not bool or profile['input'] in (
             'workspace.maint', 'org.workspacevm.clipboard.v2'):
         raise ValueError('Invalid integration')
@@ -38,6 +40,9 @@ def render(path, profile):
     source = (REPO/'src'/path).read_text()
     # Replace only fixed installation constants. No host paths, shell or arbitrary code in the profile.
     ports = {'18791': str(profile['proxy']), '18792': str(profile['gateway'])}
+    # The Guest proxy and host VSock port stay unchanged when splitting an existing listener.
+    if path == 'host/vm-ipv4-proxy.py' and 'vm_core' in profile:
+        ports['18791'] = str(profile['vm_core'])
     source = re.sub(r'\b(18791|18792)\b', lambda m: ports[m[0]], source)
     source = source.replace('Library/Application Support/WorkspaceVM',
                             'Library/Application Support/'+profile['directory'])
