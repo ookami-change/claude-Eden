@@ -1,9 +1,11 @@
 """Optional, separately paired Mac account login over an existing leased VM connection."""
+import array
 import hashlib
 import json
 import os
 import pwd
 import re
+import select
 import signal
 import socket
 import stat
@@ -76,19 +78,98 @@ def approved():
         return False
 
 
-def allowed(ticket):
+def allowed(ticket, gateway_pid=None):
     if not ticket or access.token('ssh') != ticket or not approved():
         return False
     try:
         lease = json.loads((access.BASE/'isolated-vm/bridge-lease.json').read_bytes())
-        return (lease['allowed'] is True and lease['forwarder_pid'] == os.getpid()
+        return (lease['allowed'] is True and lease['forwarder_pid'] == (os.getpid() if gateway_pid is None else gateway_pid)
                 and lease['valid_until_epoch'] > time.time())
     except (OSError, ValueError, KeyError, TypeError):
         return False
 
 
-def serve(sock, ticket):
+GATEWAY = ('127.0.0.1', 18792)
+
+
+def bridge():
+    return access.BASE/'login.sock'
+
+
+def forward(sock, ticket):
+    # Darwin denies nested sandbox_init in sshd. Transfer the already-connected
+    # socket, never a command, to the dedicated login worker outside the gateway.
     if not allowed(ticket):
+        access.audit('login', 'denied', 'policy')
+        raise PermissionError('Login disabled')
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as control:
+        control.settimeout(3)
+        control.connect(str(bridge()))
+        rights = [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array('i', [sock.fileno()]))]
+        if control.sendmsg([ticket.encode('ascii')], rights) != 32:
+            raise ConnectionError()
+        # Keep socketserver from shutting down its copy until the session ends.
+        control.settimeout(None)
+        control.recv(1)
+
+
+def receive_socket(control):
+    fds = array.array('i')
+    try:
+        token, anc, flags, _ = control.recvmsg(33, socket.CMSG_SPACE(fds.itemsize))
+        for level, kind, data in anc:
+            if level == socket.SOL_SOCKET and kind == socket.SCM_RIGHTS:
+                fds.frombytes(data[:len(data) - len(data) % fds.itemsize])
+        access.require(len(fds) == 1 and not flags & socket.MSG_CTRUNC and len(token) == 32)
+        ticket = token.decode('ascii')
+        os.set_inheritable(fds[0], False)
+        sock = socket.socket(fileno=fds[0])
+        fds.pop()
+        return sock, ticket
+    finally:
+        for fd in fds:
+            os.close(fd)
+
+
+def handle(control, stop):
+    with control:
+        try:
+            control.settimeout(2)
+            pid = control.getsockopt(0, 2)  # Darwin SOL_LOCAL, LOCAL_PEERPID
+            access.require(pid > 1 and allowed(access.token('ssh'), pid))
+            sock, ticket = receive_socket(control)
+            with sock:
+                access.require(sock.family == socket.AF_INET and sock.type == socket.SOCK_STREAM
+                               and sock.getsockname() == GATEWAY and sock.getpeername()[0] == '127.0.0.1')
+                serve(sock, ticket, pid, control, stop)
+        except (OSError, ValueError):
+            access.audit('login', 'denied', 'unavailable')
+
+
+def listen(stop):
+    path = bridge()
+    if os.path.lexists(path):
+        s = path.lstat()
+        access.require(stat.S_ISSOCK(s.st_mode) and s.st_uid == os.getuid())
+        path.unlink()
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+        listener.bind(str(path))
+        try:
+            path.chmod(0o600)
+            listener.listen(4)
+            listener.settimeout(.5)
+            while not stop.is_set():
+                try:
+                    control, _ = listener.accept()
+                except socket.timeout:
+                    continue
+                threading.Thread(target=handle, args=(control, stop), daemon=True).start()
+        finally:
+            path.unlink(missing_ok=True)
+
+
+def serve(sock, ticket, gateway_pid=None, control=None, stop=None):
+    if not allowed(ticket, gateway_pid):
         access.audit('login', 'denied', 'policy')
         raise PermissionError('Login disabled')
     if not SLOTS.acquire(blocking=False):
@@ -105,7 +186,8 @@ def serve(sock, ticket):
                               start_new_session=True) as proc:
             try:
                 while proc.poll() is None:
-                    if not allowed(ticket):
+                    if (not allowed(ticket, gateway_pid) or (stop and stop.is_set()) or
+                            (control and select.select([control], [], [], 0)[0])):
                         access.audit('login', 'denied', 'cancelled')
                         return
                     time.sleep(.3)

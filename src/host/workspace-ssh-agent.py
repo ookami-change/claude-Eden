@@ -10,6 +10,7 @@ import struct
 import subprocess
 import sys
 import time
+import threading
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import access
@@ -60,7 +61,10 @@ def print_status():
     else:print(json.dumps(value,ensure_ascii=False))
 
 def run():
+    import mac_login
     child=None
+    login=None
+    shutdown=threading.Event()
     stopped=False
     def stop(*_):
         nonlocal stopped
@@ -70,6 +74,9 @@ def run():
         while not stopped:
             cfg=read_config()
             enabled=cfg.get('enabled') is True
+            if enabled and (login is None or not login.is_alive()) and mac_login.approved():
+                login=threading.Thread(target=mac_login.listen,args=(shutdown,),daemon=True)
+                login.start()
             if child and (not enabled or child.poll() is not None):
                 if child.poll() is None:
                     child.terminate()
@@ -101,6 +108,8 @@ def run():
                 if list_count()!=len(cfg['keys']):raise RuntimeError('Dedicated agent identity count mismatch')
             time.sleep(.5)
     finally:
+        shutdown.set()
+        if login:login.join(timeout=1)
         if child and child.poll() is None:
             child.terminate()
             try:child.wait(timeout=5)

@@ -78,6 +78,19 @@ class Login(unittest.TestCase):
         (self.base/'bridge').write_text('X'*40)
         with gateway.Server(('127.0.0.1', 0), gateway.Gateway) as service:
             port = service.server_address[1]
+            gate = patch.object(mac_login, 'GATEWAY', service.server_address)
+            gate.start()
+            self.addCleanup(gate.stop)
+            stop = threading.Event()
+            worker = threading.Thread(target=mac_login.listen, args=(stop,), daemon=True)
+            worker.start()
+            self.addCleanup(worker.join, 2)
+            self.addCleanup(stop.set)
+            for _ in range(100):
+                if mac_login.bridge().is_socket():
+                    break
+                time.sleep(.01)
+            self.assertTrue(mac_login.bridge().is_socket())
             proxy = self.base/'proxy'
             proxy.write_text((ROOT/'src/guest/workspace-mac.py').read_text().replace(
                 '/etc/workspace-ssh-token', str(self.base/'bridge')).replace('18791', str(port)))

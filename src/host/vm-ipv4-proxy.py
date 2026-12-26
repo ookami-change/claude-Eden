@@ -188,7 +188,7 @@ class Gateway(socketserver.BaseRequestHandler):
                         ticket = _agent_filter.authorize_http(lines)
                         if target == 'workspace-mac.invalid:22':
                             import mac_login
-                            mac_login.serve(self.request, ticket)
+                            mac_login.forward(self.request, ticket)
                             return
                         self.request.sendall(b'HTTP/1.1 200 Connection established\r\n\r\n')
                         connected = True

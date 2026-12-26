@@ -113,5 +113,5 @@ python3 -B -c "from tools.guest import put; put('src/guest/workspace-console-mai
 
 1. 先安装、核验同版宿主机组件和 v2 Guest，配置 SSH 签名桥，确认专用出口及网络隔离正常。检查两个系统自带的 OpenSSH。使用对应安装端口的 `src/guest/workspace-mac.py`，经受信维护通道放到 Guest 的 `/usr/local/bin/workspace-mac`，由 root 持有，模式 0755。兼容版暂存工具在输出顶层提供匹配的 `workspace-mac`，不会自动安装。
 2. 在 Mac 的已核验版本目录运行 `/usr/bin/python3 -IB tools/pair_mac_login.py --allow-current-user`。非默认布局须额外指定经核实的 `--runtime`。只交换公钥。既有配对不会被替换。失败后先检查两端目录，再决定是否归档或重新配对。
-3. Mac 面板中开启 SSH。在 Guest 运行 `workspace-mac 'pwd'`，也可用 `ssh -F /home/browser/.local/share/workspace-mac/config workspace-mac 'pwd'`。必须提供非交互式命令。客户端禁用个人代理与端口转发，固定服务器公钥。Mac 在专用网关的已连接套接字上调用系统 OpenSSH，禁用密码、管理员登录、TTY 和转发。不会开启系统远程登录或新增 SSH 监听。命令继承网关网络限制，环境和可用路径可能与桌面终端不同。登录审计记录连接和撤权，不记录完整命令和输出。
+3. Mac 面板中开启 SSH。在 Guest 运行 `workspace-mac 'pwd'`，也可用 `ssh -F /home/browser/.local/share/workspace-mac/config workspace-mac 'pwd'`。必须提供非交互式命令。客户端禁用个人代理与端口转发，固定服务器公钥。Mac 在专用网关的已连接套接字上调用系统 OpenSSH，禁用密码、管理员登录、TTY 和转发。不会开启系统远程登录或新增 SSH 监听。网关保持网络沙箱，仅把已认证连接经私有 Unix 套接字交给同版专用 SSH 服务。该服务核对网关进程、回环端口、授权和租约，系统 sshd 独立执行预认证沙箱。登录命令可使用 Mac 账号的网络和文件，环境和可用路径可能与桌面终端不同。登录审计记录连接和撤权，不记录完整命令和输出。
 4. 「关闭 SSH」同时停用登录与签名。紧急关闭会撤销当前授权。恢复后仍需主动开启 SSH，VM 网络暂停时登录不可用。单独取消账号配对许可用 `/usr/bin/python3 -IB tools/pair_mac_login.py --revoke`，保留两端配对文件以供复核。撤销后重新开启 SSH 不会恢复登录。两端目录为 Mac 私有安装目录下的 `mac-login` 和 Guest 的 `~/.local/share/workspace-mac`。
