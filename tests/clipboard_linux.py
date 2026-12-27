@@ -36,7 +36,17 @@ def test():
 def exercise():
     service = """import runpy, sys
 from pathlib import Path
-runpy.run_path("workspace-clipboard.py")["serve"](int(sys.argv[1]), Path.cwd())"""
+app = runpy.run_path("workspace-clipboard.py")
+serve = app["serve"]
+original = app["read_block"]
+first = [True]
+def transient(fd):
+    if first:
+        first.clear()
+        return b''
+    return original(fd)
+serve.__globals__["read_block"] = transient
+serve(int(sys.argv[1]), Path.cwd())"""
     local, channel = socket.socketpair()
     with local, channel:
         local.settimeout(5)
@@ -89,6 +99,13 @@ def browser(stream):
                 assert receive()['attachments'] == 1
                 common = dict(v=2, id='A'*36, paste='B'*36)
                 blob = b''.join(b for n, b in names)
+                if kind == 'png':
+                    # Exercise the automatic image before the explicit paste request.
+                    send(dict(v=2, id=common['id'], kind='png', data=base64.b64encode(blob).decode()))
+                    send(dict(v=2, id=common['id'], mode='both'))
+                    assert receive()['ready']
+                    copied = sp.check_output(['xclip', '-selection', 'clipboard', '-o', '-t', 'image/png'], timeout=5)
+                    assert copied == blob
                 send(dict(common, step='begin', kind=kind,
                               items=[dict(name=n, size=len(b)) for n, b in names],
                               sha256=hashlib.sha256(blob).hexdigest()))
@@ -104,6 +121,9 @@ def browser(stream):
                         break
                 print(kind, title[:100], flush=True)
                 assert title.startswith('test-result-'+expected)
+            stream.write(b'Z'*12000000+b'\n')
+            send(dict(v=2, id=common['id'], mode='both'))
+            assert receive()['ready']
             bridge.close()
         finally:
             if chrome.poll() is None:

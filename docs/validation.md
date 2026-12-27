@@ -55,5 +55,5 @@ build/test-input
 ## 附件粘贴扩展 v1
 
 - 原生测试 `tests/native-paste.m` 使用临时普通文件检查分块边界、单次回执、撤权、符号链接拒绝和焦点丢失。Python 测试 `tests/test_attachments.py` 检查方向、摘要、超时、文件名与过期清除。
-- `tests/clipboard_linux.py` 是单独的 Linux 桌面测试。用未提权的测试用户在私有临时目录准备 `usr/bin/Xvfb`、`workspace-clipboard.py` 和该测试，需已具备 GTK3、Chrome、xdotool、输入桥和 Xvfb 运行依赖。设置 HOME、TMPDIR 和 XDG_RUNTIME_DIR 指向此目录，清除 DISPLAY，运行 `dbus-run-session -- /usr/bin/python3 -IB clipboard_linux.py`。它通过独立套接字运行 Guest 接收器，临时显示器只监听本地 Unix 连接。检查本地页面收到两个带特殊字符的文件及 PNG。测试后移除整个临时目录。
+- `tests/clipboard_linux.py` 是单独的 Linux 桌面测试。用未提权的测试用户在私有临时目录准备 `usr/bin/Xvfb`、`workspace-clipboard.py` 和该测试，需已具备 GTK3、Chrome、xdotool、xclip、输入桥和 Xvfb 运行依赖。设置 HOME、TMPDIR 和 XDG_RUNTIME_DIR 指向此目录，清除 DISPLAY，运行 `dbus-run-session -- /usr/bin/python3 -IB clipboard_linux.py`。它通过独立套接字运行 Guest 接收器，临时显示器只监听本地 Unix 连接。模拟一次虚拟串口空读，检查本地页面收到两个带特殊字符的文件及 PNG，验证自动同步图片的字节和超长帧后的再次握手。测试后移除整个临时目录。
 - 实际设备另测 Mac 截图、Finder 多选、切换焦点和紧急关闭。先用无敏感信息的本地页面检查，真实 Claude 账号的上传和发送须单独授权。

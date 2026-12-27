@@ -1,5 +1,6 @@
 """Session-scoped clipboard. The host grants directions, never commands or paths."""
 import base64
+import errno
 import hashlib
 import json
 import os
@@ -15,6 +16,57 @@ SECRET = re.compile(r'(?i)(?:-----BEGIN [^\n]{0,40}PRIVATE KEY|(?:authorization|
                     r'api[_-]?key|token|secret)\s*["\x27]?\s*[:=]|bearer\s+\S+|'
                     r'(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-)[\w-]{8,}|(?:AKIA|ASIA)[A-Z0-9]{16}|'
                     r'eyJ[\w-]+\.[\w-]+\.[\w-]+|://[^/\s]+:[^/\s]+@)')
+
+
+# An automatic 4 MiB image is ~5.33 MiB of base64. Foundation can escape
+# every slash as two bytes. This is a framing limit, not a payload allowance.
+MAX_LINE = 2*((LIMIT+2)//3*4)+4096
+
+
+class Frames:
+    """Incremental framing. Drop a malformed line without closing the Virtio port."""
+    def __init__(self, limit=MAX_LINE):
+        self.limit = limit
+        self.pending = bytearray()
+        self.dropping = False
+
+    def reset(self):
+        self.pending.clear()
+        self.dropping = False
+
+    def feed(self, data):
+        offset = 0
+        while offset < len(data):
+            newline = data.find(b'\n', offset)
+            end = len(data) if newline == -1 else newline
+            if not self.dropping:
+                if len(self.pending)+end-offset > self.limit:
+                    self.pending.clear()
+                    self.dropping = True
+                    yield None
+                else:
+                    self.pending.extend(data[offset:end])
+            if newline < 0:
+                break
+            if not self.dropping and self.pending:
+                line = self.pending
+                self.pending = bytearray()
+                yield line
+            self.dropping = False
+            offset = end+1
+
+
+def read_block(fd):
+    # A Virtio console can signal readability and still return zero bytes.
+    # Back off on a transient disconnect instead of killing GTK and losing the port.
+    try:
+        return os.read(fd, 65536)
+    except OSError as exc:
+        if exc.errno in (errno.EAGAIN, errno.EINTR):
+            return None
+        if exc.errno in (errno.ENODEV, errno.EIO, errno.EPIPE):
+            return b''
+        raise
 
 
 class Session:
@@ -194,7 +246,9 @@ class ClipboardOwner:
                       c.c_uint, ptr, ptr, ptr)
         @c.CFUNCTYPE(None, ptr, ptr, c.c_uint, ptr)
         def get(_, selection, info, context):
-            write(selection, self.target, 8, self.data, len(self.data))
+            data = self.data
+            if data is not None:
+                write(selection, self.target, 8, data, len(data))
 
         @c.CFUNCTYPE(None, ptr, ptr)
         def clear(_, context):
@@ -219,10 +273,11 @@ def main():
 def serve(fd, directory=RUNTIME):
     import gi
     gi.require_version('Gtk', '3.0')
-    from gi.repository import Gdk, Gtk, GLib, GdkPixbuf
+    gi.require_version('Gdk', '3.0')
+    from gi.repository import Gdk, Gtk, GLib
     board = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
     state = Session()
-    pending = bytearray()
+    frames = Frames()
     batch = Batch()
     files = Attachments(directory)
     owner = ClipboardOwner()
@@ -234,10 +289,27 @@ def serve(fd, directory=RUNTIME):
             batch.reset()
         return True
 
+    last_fault = {}
+
+    def disconnect(reason):
+        # Only fixed error classes, rate limited. No payload, path, ticket or exception.
+        now = time.monotonic()
+        if now-last_fault.get(reason, -60) >= 60:
+            last_fault[reason] = now
+            print('clipboard transport: '+reason, flush=True)
+        state.mode, state.ticket, state.until, state.echo = 'off', None, 0, None
+        batch.reset()
+
     def send(packet):
         data = memoryview(json.dumps(packet).encode()+b'\n')
-        while data:
-            data = data[os.write(fd, data):]
+        try:
+            while data:
+                count = os.write(fd, data[:65536])
+                if count <= 0:
+                    raise ConnectionError()
+                data = data[count:]
+        except OSError:
+            disconnect('write failed')
 
     def changed(*args):
         if not state.allows('in') or owner.data is not None or board.wait_is_uris_available():
@@ -255,14 +327,25 @@ def serve(fd, directory=RUNTIME):
         if packet and ticket == state.ticket:
             send(packet)
 
-    def read(*args):
-        chunk = os.read(fd, 65536)
-        if not chunk or len(pending)+len(chunk) > 6*1024*1024:
-            raise SystemExit(1)
-        pending.extend(chunk)
-        while b'\n' in pending:
-            line, _, rest = pending.partition(b'\n')
-            pending[:] = rest
+    def watch():
+        GLib.io_add_watch(fd, GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR, read)
+        return False  # one-shot timer when rearming after EOF
+
+    def read(source, condition):
+        chunk = read_block(fd)
+        if chunk is None:
+            return True
+        if not chunk:
+            # Invalidate the transfer and require a fresh heartbeat. Closing and
+            # reopening the port here discards subsequent bytes from the host.
+            disconnect('port empty')
+            frames.reset()
+            GLib.timeout_add(120, watch)
+            return False
+        for line in frames.feed(chunk):
+            if line is None:
+                disconnect('oversize frame')
+                continue
             try:
                 packet = json.loads(line)
                 if 'paste' in packet:
@@ -290,19 +373,17 @@ def serve(fd, directory=RUNTIME):
                 if kind == 'text':
                     board.set_text(data.decode(), -1)
                 else:
-                    loader = GdkPixbuf.PixbufLoader.new_with_type('png')
-                    loader.write(data)
-                    loader.close()
-                    image = loader.get_pixbuf()
-                    state.echo = hashlib.sha256(bytes(image.save_to_bufferv('png', [], [])[1])).digest()
-                    board.set_image(image)
+                    # Use the same byte-preserving GTK owner as explicit PNG
+                    # pastes. No pixbuf decode, re-encode or outbound self-echo.
+                    if state.allows('out'):
+                        owner.publish('image/png', data)
             except Exception:
-                state.mode = 'off'
+                disconnect('invalid frame')
         return True
 
     GLib.timeout_add_seconds(5, expire)
     board.connect('owner-change', changed)
-    GLib.io_add_watch(fd, GLib.IO_IN, read)
+    watch()
     Gtk.main()
 
 
