@@ -34,7 +34,7 @@ flowchart LR
 | --- | --- | --- |
 | `workspace.maint` | 时钟同步、安装、检查和可选构建帧轮询，请求与回复按编号对应 | 宿主机当前 UID → Guest root；属于可信管理面 |
 | `org.workspacevm.input` | 中文提交、快捷键、高精度滚动 | 打开设备后降到 browser，保留受限文件描述符 |
-| `org.workspacevm.clipboard.v2` | 方向受限的文字和 PNG 共享 | 打开设备后降权，双端检查方向、会话和敏感文本，默认关闭 |
+| `org.workspacevm.clipboard.v2` | 双向文字、PNG 和按键触发的普通文件复制 | 默认关闭。打开设备后降权，校验会话、批次和大小。文件用一次性编号、分块和整批摘要，只传文件名和数据 |
 | SSH capability | 列出选定公钥、请求签名 | 必须持有随机 capability；拒绝修改 agent、未知密钥和 provider 扩展 |
 | [可选 Mac 账号登录](operations.md#mac-login) | 以当前 Mac 用户执行命令 | 单独公钥配对、SSH 开关、有效租约、同一 VM 网关进程。使用已建立连接上的系统 sshd，默认关闭 |
 | 独立构建 SSH | 虚拟机请求固定构建任务或查状态，使用单独的密钥对 | Mac 主动轮询，Guest 普通用户负责传输，Mac 沙箱只接受指定操作 |

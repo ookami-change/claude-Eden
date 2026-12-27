@@ -1,4 +1,4 @@
-// Explicit Cmd-V only. File URLs never participate in automatic clipboard sync.
+// File URLs are local to each end. Only an explicit gesture may transfer files.
 #import <CommonCrypto/CommonCrypto.h>
 static const NSUInteger AttachmentLimit = 32*1024*1024;
 static const NSUInteger AttachmentChunk = 512*1024;
@@ -20,6 +20,13 @@ static NSData *ClipboardPNG(NSPasteboard *board) {
     if(!image || (double)image.pixelsWide*image.pixelsHigh>32000000)return nil;
     return [image representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
 }
+static NSString *AttachmentDigest(NSData *body) {
+    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(body.bytes,(CC_LONG)body.length,digest);
+    NSMutableString *hex=[NSMutableString string];
+    for(int i=0;i<CC_SHA256_DIGEST_LENGTH;i++)[hex appendFormat:@"%02x",digest[i]];
+    return hex;
+}
 static NSData *ReadAttachment(NSURL *url, NSUInteger remaining) {
     NSString *name=url.lastPathComponent;
     if(!url.isFileURL || (url.host.length && ![url.host isEqual:@"localhost"]) ||
@@ -36,9 +43,6 @@ static NSData *ReadAttachment(NSURL *url, NSUInteger remaining) {
     NSData *data=[file readDataUpToLength:(NSUInteger)s.st_size+1 error:NULL];
     [file closeFile];
     if(!data || data.length!=(NSUInteger)s.st_size)return nil;
-    // A pasted file may be a private key even without a recognizable extension.
-    NSData *marker=[@"PRIVATE KEY-----" dataUsingEncoding:NSASCIIStringEncoding];
-    if([data rangeOfData:marker options:0 range:NSMakeRange(0,MIN(data.length,4096))].location!=NSNotFound)return nil;
     return data;
 }
 
@@ -72,12 +76,8 @@ static NSData *ReadAttachment(NSURL *url, NSUInteger remaining) {
             }
         }
     }
-    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
-    CC_SHA256(body.bytes,(CC_LONG)body.length,digest);
-    NSMutableString *hex=[NSMutableString string];
-    for(int i=0;i<CC_SHA256_DIGEST_LENGTH;i++)[hex appendFormat:@"%02x",digest[i]];
     self.data=body;
-    self.header=@{@"step":@"begin",@"kind":png?@"png":@"files",@"items":items,@"sha256":hex};
+    self.header=@{@"step":@"begin",@"kind":png?@"png":@"files",@"items":items,@"sha256":AttachmentDigest(body)};
     return YES;
 }
 - (NSDictionary*)nextFrame {

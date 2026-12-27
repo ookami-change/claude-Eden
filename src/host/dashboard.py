@@ -218,7 +218,7 @@ def health():
     rows = [
         '宿主机集成    '+('紧急锁定' if locked else '可管理')+'    ·    权限文件 '+(
             '有效' if cfg else MISSING if not (access.BASE/'permissions.json').exists() else '无效，拒绝授权'),
-        '面板 0.2.2    ·    Guest 维护 / 管理 '+version,
+        '面板 0.3.0    ·    Guest 维护 / 管理 '+version,
         '输入协议 v1    ·    剪贴板 / 签名 / 构建要求 v2，连接时分别校验',
         'SSH 签名    '+ssh+'    ·    凭据 '+optional(credentials),
         'Mac 账号登录    '+(('已授权' if ssh_active else '已关闭')+
@@ -229,6 +229,9 @@ def health():
         '粘贴附件    '+('可用    ·    ⌘V 直接粘贴图片或文件' if info.get('attachment_version') == 1
                          else '需更新 Guest 剪贴板组件' if 'attachment_version' in info else UNKNOWN)
         if clip in ('out', 'both') else '粘贴附件    等待重连' if info.get('clipboard_reconnecting') else '粘贴附件    未启用 Mac → VM',
+        '复制到 Mac    '+('在虚拟机选中文件按 ⌘C，回到 Mac 按 ⌘V    ·    双向不筛查正文'
+                        if info.get('file_copy_version') == 1 else '文件复制需配套升级 Mac 与 Guest 剪贴板')
+        if clip == 'both' else '复制文件到 Mac    需开启双向共享',
         '协作服务    '+optional(extension),
         '输入通道    '+('已停用' if locked else '就绪' if info.get('private_input_channel_ready') is True else UNKNOWN),
         '专用网络    '+('租约有效' if info.get('lease_live') and optional(lease, None) else '未确认有效租约'),

@@ -40,7 +40,7 @@ build/test-input
 | Chrome | 实际 `chrome://policy` 无策略错误；`chrome://sandbox` 原生沙箱生效 |
 | Desktop / CLI | 实际进程和连接走 Guest 代理；未使用关闭 TLS/沙箱选项 |
 | 输入 | 自己的触控板、鼠标、中文输入、小键盘、⌘A/X/C/V/Z 等分别尝试 |
-| 剪贴板 | 文本/图片双向、开关关闭时不再同步；旧内容不会自动清除 |
+| 剪贴板 | 文字、图片、普通文件双向。关闭后不再同步，已传递的内容不会自动清除 |
 | SSH | 仅列选中公钥、签名成功、未知密钥/agent 修改/错误 capability 均失败 |
 | 账号功能 | 本人完成条款、登录与人机验证；每个入口执行最小请求及实际联动 |
 
@@ -52,8 +52,10 @@ build/test-input
 
 测试不需要读取 Cookie、口令或对话内容。遇到登录错误先记录错误类型、入口和时间，不把完整浏览器网络包上传。账号测试是独立的使用验收，不应该触发全机断网。
 
-## 附件粘贴扩展 v1
+## 双向文件复制与附件粘贴
 
 - 原生测试 `tests/native-paste.m` 使用临时普通文件检查分块边界、单次回执、撤权、符号链接拒绝和焦点丢失。Python 测试 `tests/test_attachments.py` 检查方向、摘要、超时、文件名与过期清除。
 - `tests/clipboard_linux.py` 是单独的 Linux 桌面测试。用未提权的测试用户在私有临时目录准备 `usr/bin/Xvfb`、`workspace-clipboard.py` 和该测试，需已具备 GTK3、Chrome、xdotool、xclip、输入桥和 Xvfb 运行依赖。设置 HOME、TMPDIR 和 XDG_RUNTIME_DIR 指向此目录，清除 DISPLAY，运行 `dbus-run-session -- /usr/bin/python3 -IB clipboard_linux.py`。它通过独立套接字运行 Guest 接收器，临时显示器只监听本地 Unix 连接。模拟虚拟串口在心跳、图片和附件报文中间多次返回零字节，检查本地页面收到两个带特殊字符的文件及 PNG，验证自动同步图片的字节和超长帧后的再次握手。测试后移除整个临时目录。
-- 实际设备另测 Mac 截图、Finder 多选、切换焦点和紧急关闭。先用无敏感信息的本地页面检查，真实 Claude 账号的上传和发送须单独授权。
+- 装有 PCManFM 时，Linux 测试还会在独立显示器粘贴文件再选中复制。它会检查两种 Linux 文件列表、未请求时不发送、已消费的复制请求不可复用，以及模拟文字不会触发关键词拦截。
+- `tests/native-copy.m` 用 macOS 独立命名剪贴板读取两个同名文件，检查隔离属性、授权撤销、并发复制、超额和回收。按 `native-paste.m` 的编译方式运行。也可在删除临时目录前把 Linux 测试生成的 `copy-fixture.json` 作为唯一参数传入，检查跨端格式。只使用合成样本。
+- 实际设备另测 Mac 截图、Finder 多选、切换焦点、虚拟机文件管理器按 ⌘C 后在 Finder 和聊天框中按 ⌘V、关闭共享后再复制。先用无敏感信息的本地页面检查，真实 Claude 账号的上传和发送须单独授权。

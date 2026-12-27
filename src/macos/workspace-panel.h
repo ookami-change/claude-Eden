@@ -1,4 +1,5 @@
 #import "workspace-attachments.h"
+#import "workspace-copy.h"
 // Imported after rootPath. AppKit owns the pasteboard; no SPICE fallback.
 static NSString *BaseFile(NSString *name) {
     return [rootPath.stringByDeletingLastPathComponent stringByAppendingPathComponent:name];
@@ -14,11 +15,13 @@ static BOOL ClipAllows(NSString *mode, NSString *direction) {
     return ([@[@"in",@"out"] containsObject:direction] &&
             ([mode isEqual:direction] || [mode isEqual:@"both"]));
 }
-static BOOL ClipSafe(NSString *kind, NSData *data) {
+static BOOL ClipSafe(NSString *kind, NSData *data, BOOL duplex) {
     if(!data.length || data.length>4*1024*1024)return NO;
     if([kind isEqual:@"png"])return data.length>=8 && !memcmp(data.bytes,"\x89PNG\r\n\x1a\n",8);
     if(![kind isEqual:@"text"] || memchr(data.bytes,0,data.length))return NO;
     NSString *text=[[NSString alloc]initWithData:data encoding:NSUTF8StringEncoding];
+    if(duplex)return text!=nil;
+    // Keep the previous policy only when paired with an older Guest.
     NSString *pattern=@"(?i)(-----BEGIN [^\\n]{0,40}PRIVATE KEY|"
         @"(authorization|cookie|password|passwd|api[_-]?key|token|secret)\\s*[\"']?\\s*[:=]|bearer\\s+\\S+|"
         @"(sk-|gh[pousr]_|github_pat_|xox[baprs]-)[\\w-]{8,}|(AKIA|ASIA)[A-Z0-9]{16}|"
@@ -59,6 +62,9 @@ static NSArray *PolicyStamp(void) {
 @property(strong) NSPanel *panel;
 @property(strong) NSTextView *report;
 @property(strong) NSTextField *status;
+@property(strong) NSButton *unlock;
+@property(weak) NSWindow *guestWindow;
+@property NSUInteger messageNumber;
 @property(strong) NSPipe *tx;
 @property(strong) NSPipe *rx;
 @property(copy) NSString *mode;
@@ -71,6 +77,10 @@ static NSArray *PolicyStamp(void) {
 @property NSTimeInterval nextPing;
 @property BOOL writing;
 @property BOOL attachments;
+@property BOOL fileCopy;
+@property(strong) WorkspaceFileCopy *incoming;
+@property(strong) NSMutableArray<WorkspaceStagedFiles*> *staged;
+@property(strong) dispatch_queue_t fileQueue;
 @property(strong) WorkspacePaste *paste;
 - (void)tick;
 - (void)finishPaste:(BOOL)success;
@@ -83,6 +93,8 @@ static NSArray *PolicyStamp(void) {
     if((self=[super init])){
         _tx=[NSPipe pipe];_rx=[NSPipe pipe];_mode=@"off";
         _actions=dispatch_queue_create("org.workspacevm.panel",DISPATCH_QUEUE_SERIAL);
+        _staged=[NSMutableArray array];
+        _fileQueue=dispatch_queue_create("org.workspacevm.clipboard.files",DISPATCH_QUEUE_SERIAL);
         int fd=_tx.fileHandleForWriting.fileDescriptor;
         fcntl(fd,F_SETFL,fcntl(fd,F_GETFL)|O_NONBLOCK);
     }
@@ -116,6 +128,7 @@ static NSArray *PolicyStamp(void) {
         if(message[@"data"] && !message[@"paste"])AuditEvent(@"send",offset==frame.length?@"ok":@"failed",offset==frame.length?@"none":@"cancelled");
         dispatch_async(dispatch_get_main_queue(),^{
             self.writing=NO;
+            if(self.incoming && !self.incoming.requested)[self tick];
             if(!self.paste)return;
             if([message[@"paste"]isEqual:self.paste.identifier] && offset!=frame.length)
                 [self finishPaste:NO];
@@ -133,6 +146,7 @@ static NSArray *PolicyStamp(void) {
     paste.completion(ok);
 }
 - (void)disable {
+    self.incoming=nil;self.fileCopy=NO;
     self.attachments=NO;
     [self finishPaste:NO];
     BOOL connected=self.session!=nil;
@@ -149,17 +163,80 @@ static NSArray *PolicyStamp(void) {
 }
 - (void)handshake {
     // Keep only the operator's current in-memory grant. Never reuse old data or acknowledgements.
-    self.attachments=NO;
+    self.incoming=nil;self.fileCopy=NO;self.attachments=NO;
     self.readyUntil=0;
     self.session=NSUUID.UUID.UUIDString;
     self.handshakeUntil=NSProcessInfo.processInfo.systemUptime+5;
     self.nextPing=0;
     [self finishPaste:NO];
 }
-- (NSInteger)clipboardRevision {
-    return NSPasteboard.generalPasteboard.changeCount;
+- (NSPasteboard*)board {return NSPasteboard.generalPasteboard;}
+- (NSInteger)clipboardRevision {return self.board.changeCount;}
+- (BOOL)currentCopy:(WorkspaceFileCopy*)job {
+    return self.fileCopy && self.incoming==job && [self.activeMode isEqual:@"both"] &&
+        [job.ticket isEqual:self.session] && !self.paste && job.revision==self.clipboardRevision &&
+        NSProcessInfo.processInfo.systemUptime<job.deadline;
+}
+- (void)requestFileCopy:(BOOL (^)(void))trigger {
+    self.incoming=nil;
+    if(!self.fileCopy || ![self.activeMode isEqual:@"both"]){
+        trigger();
+        return;
+    }
+    WorkspaceFileCopy *job=[WorkspaceFileCopy new];
+    job.identifier=NSUUID.UUID.UUIDString;job.ticket=self.session;
+    job.revision=self.clipboardRevision;
+    job.deadline=NSProcessInfo.processInfo.systemUptime+3;
+    job.sendCopyKey=trigger;
+    self.incoming=job;
+    [self tick];
+}
+- (void)fileMessage:(NSString*)message {
+    self.status.stringValue=message;
+    NSWindow *window=self.guestWindow;
+    if(!window)return;
+    NSUInteger number=++self.messageNumber;
+    window.subtitle=message;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,4*NSEC_PER_SEC),dispatch_get_main_queue(),^{
+        if(self.messageNumber==number && [window.subtitle isEqual:message])window.subtitle=@"";
+    });
+}
+- (void)fileResult:(BOOL)ok {
+    self.incoming=nil;
+    [self fileMessage:ok?@"文件已复制，可在 Mac 按 ⌘V 粘贴":@"文件未复制，请检查类型、数量和大小"];
+    AuditEvent(@"receive",ok?@"ok":@"failed",ok?@"none":@"invalid");
+}
+- (void)receiveFile:(NSDictionary*)msg {
+    WorkspaceFileCopy *job=self.incoming;
+    if(!job || ![job.identifier isEqual:msg[@"copy"]])return;
+    if(![self currentCopy:job]){self.incoming=nil;return;}
+    if(![job accept:msg]){[self fileResult:NO];return;}
+    if([msg[@"step"]isEqual:@"begin"])[self fileMessage:@"正在复制文件到 Mac…"];
+    if(!job.complete)return;
+    NSUInteger bytes=job.size;
+    for(WorkspaceStagedFiles *files in self.staged)bytes+=files.size;
+    if(self.staged.count>=12 || bytes>128*1024*1024){[self fileResult:NO];return;}
+    dispatch_async(self.fileQueue,^{@autoreleasepool{
+        WorkspaceStagedFiles *files=[job stage];
+        dispatch_async(dispatch_get_main_queue(),^{
+            if(self.incoming!=job)return;
+            if(![self currentCopy:job]){self.incoming=nil;return;}
+            if(!files){[self fileResult:NO];return;}
+            NSPasteboard *board=self.board;
+            if(board.changeCount!=job.revision){self.incoming=nil;return;}
+            NSInteger owned=[board prepareForNewContentsWithOptions:NSPasteboardContentsCurrentHostOnly];
+            BOOL ok=board.changeCount==owned && [board writeObjects:files.urls];
+            if(ok){
+                self.change=board.changeCount;
+                [self.staged addObject:files];
+            }
+            [self fileResult:ok];
+        });
+    }});
 }
 - (void)tick {
+    double now=NSProcessInfo.processInfo.systemUptime;
+    while(self.staged.count && self.staged.firstObject.expires<=now)[self.staged removeObjectAtIndex:0];
     if([self.mode isEqual:@"off"])return;
     if(!self.valid){[self disable];self.status.stringValue=@"授权已变化，剪贴板关闭";return;}
     if(self.expired){
@@ -169,21 +246,30 @@ static NSArray *PolicyStamp(void) {
     if(self.paste && (!self.paste.current() || !self.attachments ||
        ![self.paste.ticket isEqual:self.session] || !ClipAllows(self.activeMode,@"out") ||
        NSProcessInfo.processInfo.systemUptime>=self.paste.deadline))[self finishPaste:NO];
+    if(self.incoming && ![self currentCopy:self.incoming]){
+        if(self.incoming.items)[self fileMessage:@"复制已中断，Mac 剪贴板未更新"];
+        self.incoming=nil;
+    }
     if(self.writing)return;
-    if([self.mode isEqual:@"in"] && self.readyUntil>0)self.change=NSPasteboard.generalPasteboard.changeCount;
-    double now=NSProcessInfo.processInfo.systemUptime;
+    if([self.mode isEqual:@"in"] && self.readyUntil>0)self.change=self.clipboardRevision;
     if(self.nextPing<=now){
         self.nextPing=now+2;
-        [self transmit:@{@"v":@2,@"mode":self.mode,@"id":self.session}];
+        [self transmit:@{@"v":@2,@"mode":self.mode,@"id":self.session,@"fileCopy":@1}];
         return;
     }
+    if(self.incoming && !self.incoming.requested){
+        self.incoming.requested=YES;
+        [self transmit:@{@"v":@2,@"id":self.session,@"copy":self.incoming.identifier,@"step":@"arm"}];
+        return;
+    }
+    if(self.incoming)return;
     if(self.paste){
         NSDictionary *frame=[self.paste nextFrame];
         if(frame)[self transmit:frame];
         return;
     }
     if(!ClipAllows(self.activeMode,@"out"))return;
-    NSPasteboard *board=NSPasteboard.generalPasteboard;
+    NSPasteboard *board=self.board;
     if(board.changeCount==self.change)return;
     self.change=board.changeCount;
     if([board.types containsObject:NSPasteboardTypeFileURL])return;
@@ -194,8 +280,8 @@ static NSArray *PolicyStamp(void) {
     NSString *kind=image?@"png":@"text";
     NSData *data=image?ClipboardPNG(board):[[board stringForType:NSPasteboardTypeString]dataUsingEncoding:NSUTF8StringEncoding];
     if(!data || board.changeCount!=self.change)return;
-    if(!ClipSafe(kind,data)){
-        AuditEvent(@"send",@"denied",@"sensitive");self.status.stringValue=@"已拦截疑似凭据或不支持的内容";return;
+    if(!ClipSafe(kind,data,self.fileCopy)){
+        AuditEvent(@"send",@"denied",@"invalid");self.status.stringValue=@"自动共享未完成，请检查格式和大小";return;
     }
     if(ClipAllows(self.activeMode,@"out"))
         [self transmit:@{@"v":@2,@"id":self.session,@"kind":kind,@"data":[data base64EncodedStringWithOptions:0]}];
@@ -204,6 +290,7 @@ static NSArray *PolicyStamp(void) {
     if(![msg isKindOfClass:NSDictionary.class] || ![msg[@"v"] isEqual:@2] ||
        ![self.session isEqual:msg[@"id"]] || !self.valid)return;
     if(self.expired){[self tick];return;}
+    if(msg[@"copy"]){[self receiveFile:msg];return;}
     if(msg[@"paste"]){
         if([msg[@"paste"]isEqual:self.paste.identifier] && (self.paste.sent || [msg[@"staged"]isEqual:@NO]))
             [self finishPaste:[msg[@"staged"]isEqual:@YES]];
@@ -211,22 +298,26 @@ static NSArray *PolicyStamp(void) {
     }
     if([msg[@"ready"]isEqual:@YES]){
         self.attachments=[msg[@"attachments"]isEqual:@1];
+        self.fileCopy=[self.mode isEqual:@"both"] && FileInteger(msg[@"fileCopy"],1) &&
+                      [msg[@"fileCopy"]isEqual:@1];
+        if(!self.fileCopy)self.incoming=nil;
         if(!self.readyUntil){
             // Changes while disconnected are never replayed as automatic clipboard traffic.
             self.change=self.clipboardRevision;
             self.handshakeUntil=0;
-            self.status.stringValue=self.attachments && ClipAllows(self.mode,@"out")?@"剪贴板已连接 · 可直接粘贴附件":@"剪贴板 v2 已连接";
+            self.status.stringValue=self.fileCopy && self.attachments?@"剪贴板已连接 · 文件可双向复制":@"剪贴板已连接 · 请检查组件版本";
         }
         self.readyUntil=NSProcessInfo.processInfo.systemUptime+5;return;
     }
     if(self.paste)return;
+    self.incoming=nil;
     if(!ClipAllows(self.activeMode,@"in")){AuditEvent(@"receive",@"denied",@"policy");return;}
     NSString *kind=msg[@"kind"],*encoded=msg[@"data"];
     NSData *data=[encoded isKindOfClass:NSString.class]?[[NSData alloc]initWithBase64EncodedString:encoded options:0]:nil;
-    if(!ClipSafe(kind,data)){
-        AuditEvent(@"receive",@"denied",@"sensitive");self.status.stringValue=@"已拦截疑似凭据或不支持的内容";return;
+    if(!ClipSafe(kind,data,self.fileCopy)){
+        AuditEvent(@"receive",@"denied",@"invalid");self.status.stringValue=@"自动共享未完成，请检查格式和大小";return;
     }
-    NSPasteboard *board=NSPasteboard.generalPasteboard;
+    NSPasteboard *board=self.board;
     if(board.changeCount!=self.change){
         if(!ClipAllows(self.mode,@"out"))self.change=board.changeCount;
         AuditEvent(@"receive",@"denied",@"stale");return;
@@ -260,21 +351,17 @@ static NSArray *PolicyStamp(void) {
 }
 - (void)run:(NSArray*)args {
     NSString *action=args.firstObject;
-    BOOL emergency=[action isEqual:@"emergency"];
-    if(emergency || [action isEqual:@"clipboard"])[self disable];
-    if(emergency){
-        // Close before queuing any work, even when the Guest is hung.
-        [@"true" writeToFile:BaseFile(@"emergency.lock") atomically:YES encoding:NSUTF8StringEncoding error:NULL];
-    }
+    if([action isEqual:@"clipboard"])[self disable];
     NSUInteger seq=++self.sequence;
-    self.status.stringValue=emergency?@"正在锁定…":@"处理中…";
+    self.status.stringValue=@"处理中…";
     NSData *epoch=IntegrationEpoch();
-    dispatch_async(emergency?dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0):self.actions,^{
-        if(!emergency && ![epoch isEqual:IntegrationEpoch()])return;
+    dispatch_async(self.actions,^{
+        if(![epoch isEqual:IntegrationEpoch()])return;
         NSDictionary *reply=RunPanel(args);
         dispatch_async(dispatch_get_main_queue(),^{
             if(seq!=self.sequence)return;
             BOOL success=[reply[@"ok"]isEqual:@YES];
+            self.unlock.hidden=!IntegrationsLocked();
             self.report.string=reply[@"text"]?:@"无法执行，请检查本机组件";
             [self.report scrollRangeToVisible:NSMakeRange(0,0)];
             self.status.stringValue=success?@"已完成":@"未完成";
@@ -309,10 +396,9 @@ static NSArray *PolicyStamp(void) {
         NSArray *rows=@[
             @[@"环境检查",@"刷新概览|health",@"网络自检|network",@"沙箱自检|sandbox",@"工具链|tools",@"审计|audit"],
             @[@"宿主机权限",@"开启 SSH|ssh on",@"关闭 SSH|ssh off",@"开启构建|build on",@"关闭构建|build off",@"校验配置|policy"],
-            @[@"剪贴板",@"禁用|clipboard off",@"Mac → VM|clipboard out",@"VM → Mac|clipboard in",@"双向|clipboard both"],
+            @[@"剪贴板",@"开启双向共享|clipboard both",@"关闭共享|clipboard off"],
             @[@"Guest 磁盘",@"分类占用|disk",@"预览清理…|packages"],
-            @[@"Claude 模板",@"预览内容|preview",@"安装模板|install",@"撤销安装|undo"],
-            @[@"紧急控制",@"关闭全部宿主机集成|emergency",@"解除锁定|restore"]];
+            @[@"Claude 模板",@"预览内容|preview",@"安装模板|install",@"撤销安装|undo"]];
         CGFloat y=520;
         for(NSArray *row in rows){
             NSTextField *title=[NSTextField labelWithString:row[0]];title.frame=NSMakeRect(22,y+5,100,20);
@@ -322,16 +408,19 @@ static NSArray *PolicyStamp(void) {
                 NSArray *pair=[row[i] componentsSeparatedByString:@"|"];
                 NSButton *button=[NSButton buttonWithTitle:pair[0] target:self action:@selector(choose:)];
                 button.identifier=pair[1];[button sizeToFit];
-                if([pair[1]isEqual:@"emergency"])button.hasDestructiveAction=YES;
                 [button setFrameOrigin:NSMakePoint(x,y)];x+=button.frame.size.width+3;[view addSubview:button];
             }
             y-=36;
         }
-        NSTextField *note=[NSTextField labelWithString:@"紧急关闭不暂停外网。解除锁定后，各项集成仍需重新开启。"];
-        note.textColor=NSColor.secondaryLabelColor;note.frame=NSMakeRect(22,308,480,20);[view addSubview:note];
-        self.status=[NSTextField labelWithString:@""];self.status.frame=NSMakeRect(435,308,250,20);
+        self.unlock=[NSButton buttonWithTitle:@"解除旧版锁定" target:self action:@selector(choose:)];
+        self.unlock.identifier=@"restore";self.unlock.hidden=YES;
+        [self.unlock sizeToFit];[self.unlock setFrameOrigin:NSMakePoint(555,520)];
+        [view addSubview:self.unlock];
+        NSTextField *note=[NSTextField labelWithString:@"复制文件用 ⌘C，切到另一端按 ⌘V 粘贴。"];
+        note.textColor=NSColor.secondaryLabelColor;note.frame=NSMakeRect(22,344,342,20);[view addSubview:note];
+        self.status=[NSTextField labelWithString:@""];self.status.frame=NSMakeRect(368,344,317,20);
         self.status.alignment=NSTextAlignmentRight;[view addSubview:self.status];
-        NSScrollView *scroll=[[NSScrollView alloc]initWithFrame:NSMakeRect(22,22,666,278)];
+        NSScrollView *scroll=[[NSScrollView alloc]initWithFrame:NSMakeRect(22,22,666,314)];
         scroll.hasVerticalScroller=YES;scroll.borderType=NSBezelBorder;
         self.report=[[NSTextView alloc]initWithFrame:scroll.contentView.bounds];self.report.editable=NO;
         self.report.textContainerInset=NSMakeSize(12,10);self.report.font=[NSFont systemFontOfSize:14];
@@ -341,10 +430,7 @@ static NSArray *PolicyStamp(void) {
 }
 - (void)show:(id)sender {
     [self preparePanel];
+    self.unlock.hidden=!IntegrationsLocked();
     [self.panel makeKeyAndOrderFront:nil];[self run:@[@"health"]];
-}
-- (void)panic:(id)sender {
-    if(!self.panel)[self show:sender];
-    [self.panel makeKeyAndOrderFront:nil];[self run:@[@"emergency"]];
 }
 @end

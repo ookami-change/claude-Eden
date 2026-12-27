@@ -23,8 +23,11 @@ int main(void) {
             assert(NSContainsRect(panel.contentView.bounds,button.frame));
             [actions addObject:button.identifier];
         }
-        assert(actions.count==21 && [actions containsObject:@"health"] &&
-               [actions containsObject:@"emergency"] && [actions containsObject:@"restore"]);
-        puts("Verified 21 controls in hidden panel");
+        assert(actions.count==18 && [actions containsObject:@"health"] &&
+               ![actions containsObject:@"emergency"] && [actions containsObject:@"restore"]);
+        assert([actions containsObject:@"clipboard both"] && [actions containsObject:@"clipboard off"]);
+        assert(![actions containsObject:@"clipboard in"] && ![actions containsObject:@"clipboard out"]);
+        assert(controls.unlock.hidden);
+        puts("Verified simplified sharing controls and legacy unlock in hidden panel");
     }
 }

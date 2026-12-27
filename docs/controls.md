@@ -1,6 +1,6 @@
-# Claude 工作环境与权限 · 0.2.2
+# Claude 工作环境与权限 · 0.3.0
 
-在 Workspace VM 应用菜单打开「Claude 工作环境与权限…」。概览按需刷新。紧急关闭也在应用菜单中独立提供。管理请求始终由 Mac 发起，默认不提供宿主机命令行。单独配对的 [Mac 账号登录](operations.md#mac-login) 允许 Guest 执行本机命令并访问该用户的文件。
+在 Workspace VM 应用菜单打开「Claude 工作环境与权限…」。概览按需刷新。旧版锁仍有效，检测到锁时会显示「解除旧版锁定」。管理请求始终由 Mac 发起，默认不提供宿主机命令行。单独配对的 [Mac 账号登录](operations.md#mac-login) 允许 Guest 执行本机命令并访问该用户的文件。
 
 ## 权限和开关
 
@@ -11,7 +11,7 @@
 | `version` | 整数 1 |
 | `ssh` | 布尔值。开启前仍需按[操作说明](operations.md)选择密钥、配置专用服务 |
 | `tasks` | 0 到 32 个互异的已审核任务名，匹配 `[a-z][a-z0-9-]{0,39}`。示例仅需 `["hello"]` |
-| `clipboard` | 以 Mac 为参照。off 禁用，out 仅发，in 仅收，both 允许在面板显式选择任一方向或双向 |
+| `clipboard` | 面板只提供关闭与双向共享。off 禁用，both 允许双向。兼容旧配置的 out 和 in 不会自动扩大为双向 |
 | `cleanup` | 布尔值。关闭时只按文件元数据估算，不提供确认按钮。开启后检查归档和占用状态，每次删除都需在面板确认 |
 | `templates` | 布尔值。放行安装和撤销，预览无需开启 |
 | `extension` | 布尔值。允许读取本地可选状态文件，不启动服务 |
@@ -39,9 +39,9 @@ CONTROL="$HOME/Library/Application Support/WorkspaceVM/isolated-vm/dashboard.py"
 | F06 | `src/guest/workspace-care.py` | 分类显示 Guest 文件系统及 APT、Chrome、pip、Go 缓存。清理只处理下文的安装包。确认前可取消。只读估算最多统计 128 个候选项，可能含正在使用或无效的包 |
 | F07 | `dashboard.tool_versions` | 从常规安装位置的可执行文件和版本元数据识别 Xcode、Go、Flutter、Java。不执行 SDK，不下载。自定义目录可能未检测到。检测结果不会扩大 Apple 构建沙箱 |
 | F08 | `snapshot.py`、`manage.py select`、`broker.py` | 在 Mac 选择多个受信项目中的一个。Guest 只能请求选中且列入权限文件的任务，详见[离线构建](offline-builder.md) |
-| F09 | `workspace-panel.h`、`workspace-clipboard.py` | 独立 v2 Virtio 控制台。双方只在授权方向处理新内容，旧 SPICE 偏好不迁移。自动文本与 PNG 上限各 4 MiB。可选附件扩展 v1 使用同一方向授权，[手动粘贴](operations.md#把图片和文件贴到对话框)单批 32 MiB。用无敏感信息样本测试四种模式及重启 |
-| F10 | `ClipSafe`、`Session.offer` | 双端本地拦截疑似私钥、API 令牌、Bearer、密码赋值等，Mac 还跳过隐藏和临时类型。无正文落盘。正则有误报漏报，不识别图像中文字。禁止用真实秘密测试 |
-| F11 | `access.emergency`、原生控制台、签名过滤器、构建进程组、只读家目录服务 | 锁定后检查既有 SSH 连接失效、在建任务中断、编辑器输入集成和维护请求关闭、WebDAV 停止供数。重启后仍锁定。恢复后需重新授权 |
+| F09 | `workspace-panel.h`、`workspace-clipboard.py`、`workspace-copy.h` | 独立 v2 Virtio 控制台。自动文字与 PNG 上限各 4 MiB。[双向复制普通文件](operations.md#把图片和文件贴到对话框)每批 32 MiB。检查旧版本、一次性请求、剪贴板变动及重连 |
+| F10 | `ClipSafe`、`Session.offer` | 新版两端在双向模式下只检查格式和大小，跳过 Mac 标为隐藏或临时的类型。新旧混用时沿用旧版文字筛查。仅用模拟文本测试 |
+| F11 | `access.emergency`、旧锁恢复 | 面板和应用菜单已移除紧急关闭入口。旧版锁仍会阻断受控操作，解除后需要重新授权。验证锁定时旧请求不会继续 |
 | F12 | `dashboard.health` | 汇总网络租约、磁盘可用量、输入、专用 agent 加载状态、可选服务和版本。不会尝试登录 Claude、解锁凭据或读取个人认证信息 |
 | F13 | `workspace-care.py templates` | 预览后可一键安装到 Guest 的 `~/Workspace/claude-starter`。只新增独立项目，含手动技能、停用的 MCP 与 Hook 样例。存在目标时拒绝覆盖，内容或目录改变后拒绝撤销 |
 | F14 | `main.m`、`workspace-console-maintenance.py`、`tools/check_runtime.py` | 维护先 hello 后执行。旧版、缺少编号或版本不匹配都不能进行新版操作。对照下列版本升级 |

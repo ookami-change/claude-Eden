@@ -17,7 +17,7 @@
 #include <libproc.h>
 
 // No Ethernet, directory sharing, or generic host tunnel.
-// Clipboard sharing is explicitly enabled by the person, on a versioned, direction-gated console.
+// Clipboard sharing is explicitly enabled by the person, on a private versioned console.
 // The only external network channel is an opaque stream to the fixed egress proxy.
 static NSString *rootPath;
 #import "workspace-panel.h"
@@ -297,7 +297,7 @@ static void Relay(int a,int b) {
     }
 #endif
     if(!self.controls.attachments || !self.guestInputReady){
-        [self inputNotice:@"附件通道未就绪，请更新虚拟机剪贴板组件并重新开启 Mac → VM。"];return YES;
+        [self inputNotice:@"附件通道未就绪，请更新虚拟机剪贴板组件并重新开启双向共享。"];return YES;
     }
     NSData *png=files?nil:ClipboardPNG(board);
     if(board.changeCount!=revision || (files && !urls.count) || (!files && !png.length)){
@@ -319,7 +319,7 @@ static void Relay(int a,int b) {
         ConsoleHost *host=weakHost;
         if(success)[host sendInputPacket:@{@"op":@"paste"}];
         else if(host.pasteGeneration==generation && host.window.isKeyWindow)
-            [host inputNotice:@"附件未粘贴，请检查焦点、剪贴板权限与大小。每批最多 200 个普通文件、共 32 MiB。"];
+            [host inputNotice:@"附件未粘贴。请保持输入框选中，检查剪贴板连接后重试。"];
     };
     if(!paste.current())return YES;
     self.controls.change=revision;
@@ -329,8 +329,12 @@ static void Relay(int a,int b) {
             ConsoleHost *host=weakHost;
             if(!paste.current() || ![paste.ticket isEqual:host.controls.session] ||
                !ClipAllows(host.controls.activeMode,@"out"))return;
-            if(!prepared || host.controls.paste){
-                AuditEvent(@"send",@"denied",@"invalid");paste.completion(NO);return;
+            if(!prepared){
+                AuditEvent(@"send",@"denied",@"invalid");
+                [host inputNotice:@"无法读取附件。请选取普通文件或图片，每批最多 200 个、共 32 MiB。"];return;
+            }
+            if(host.controls.paste){
+                AuditEvent(@"send",@"denied",@"busy");paste.completion(NO);return;
             }
             host.controls.paste=paste;
             [host.controls tick];
@@ -365,6 +369,7 @@ static void Relay(int a,int b) {
 - (void)pasteGuestClipboard:(id)sender {
     if(self.vm.state!=VZVirtualMachineStateRunning)return;
     self.pasteShortcutCount++;
+    self.controls.incoming=nil;
     self.pasteGeneration++;
     if(self.controls.paste)[self.controls finishPaste:NO];
     if(ClipAllows(self.controls.mode,@"out") && !ClipAllows(self.controls.activeMode,@"out")){
@@ -388,9 +393,20 @@ static void Relay(int a,int b) {
 - (void)copyGuestClipboard:(id)sender {
     if(self.vm.state!=VZVirtualMachineStateRunning)return;
     self.copyShortcutCount++;
-    if(self.guestInputReady){[self sendInputPacket:@{@"op":@"copy"}];return;}
+    if(self.guestInputReady){
+        __weak ConsoleHost *weakHost=self;
+        NSUInteger generation=self.pasteGeneration;
+        [self.controls requestFileCopy:^BOOL{
+            ConsoleHost *host=weakHost;
+            if(!host || host.pasteGeneration!=generation || !host.window.isKeyWindow ||
+               !host.guestInputReady || host.vm.state!=VZVirtualMachineStateRunning)return NO;
+            [host sendInputPacket:@{@"op":@"copy"}];
+            return YES;
+        }];
+        return;
+    }
     [self runGuestInputCommand:@[@"/usr/local/bin/workspace-input-bridge",@"copy"] completion:^(NSDictionary *result){
-        if(![result[@"shortcut_sent"]boolValue])[self inputNotice:@"未能复制，请先在虚拟机中选中文本或图片，再试一次。"];
+        if(![result[@"shortcut_sent"]boolValue])[self inputNotice:@"未能复制，请先在虚拟机中选中文本、图片或文件，再试一次。"];
     }];
 }
 - (void)sendGuestShortcut:(NSString*)key shifted:(BOOL)shifted {
@@ -517,7 +533,7 @@ static void Relay(int a,int b) {
     NSDictionary *r=[NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
     if(![r isKindOfClass:NSDictionary.class]){[self reply:@{@"error":@"Invalid request"} fd:fd];return;}
     NSString *op=r[@"op"];
-    if([op isEqual:@"status"]){[self reply:@{@"state":@(self.vm.state),@"network_devices":@(self.vm.networkDevices.count),@"shared_directories":@(self.vm.directorySharingDevices.count),@"transport":@"Virtio socket -> dedicated IPv4 gateway",@"socket_devices":@(self.vm.socketDevices.count),@"disk_caching_mode":@(self.rootDisk.cachingMode),@"disk_sync_mode":@(self.rootDisk.synchronizationMode),@"proxy_task_running":@(self.listener!=nil),@"memory_gib":@6,@"cpu_count":@4,@"input_version":@7,@"common_command_shortcuts":@YES,@"scroll_position_forwarding":@YES,@"private_input_channel_ready":@(self.guestInputReady),@"separate_input_responder":@(self.window.firstResponder==self.machineView),@"display_is_first_responder":@(self.window.firstResponder==self.machineView.displayView),@"last_input_ack":self.lastInputAck?:@{},@"application_event_router":@([NSApp isKindOfClass:WorkspaceApplication.class]),@"input_events":@{@"scroll":@(self.scrollEventCount),@"trackpad":@(self.trackpadEventCount),@"mouse":@(self.mouseEventCount),@"command_copy":@(self.copyShortcutCount),@"command_paste":@(self.pasteShortcutCount),@"command_control":@(self.controlShortcutCount),@"last_scroll":self.lastScrollMetadata?:@{}},@"host_input_method":@YES,@"copy_paste_shortcuts":@YES,@"trackpad_direction_correction":@(self.machineView.correctTrackpadDirection),@"control_version":@2,@"panel_ready":@(self.controls.panel!=nil),@"lease_live":@(BridgeAllowed()),@"automatic_clipboard_sharing":@(![self.controls.activeMode isEqual:@"off"]),@"clipboard_mode":self.controls.activeMode,@"attachment_version":@(self.controls.attachments?1:0),@"clipboard_reconnecting":@(self.controls.handshakeUntil>0 && self.controls.valid),@"wheel_multiplier":@(self.machineView.wheelMultiplier)} fd:fd];}
+    if([op isEqual:@"status"]){[self reply:@{@"state":@(self.vm.state),@"network_devices":@(self.vm.networkDevices.count),@"shared_directories":@(self.vm.directorySharingDevices.count),@"transport":@"Virtio socket -> dedicated IPv4 gateway",@"socket_devices":@(self.vm.socketDevices.count),@"disk_caching_mode":@(self.rootDisk.cachingMode),@"disk_sync_mode":@(self.rootDisk.synchronizationMode),@"proxy_task_running":@(self.listener!=nil),@"memory_gib":@6,@"cpu_count":@4,@"input_version":@7,@"common_command_shortcuts":@YES,@"scroll_position_forwarding":@YES,@"private_input_channel_ready":@(self.guestInputReady),@"separate_input_responder":@(self.window.firstResponder==self.machineView),@"display_is_first_responder":@(self.window.firstResponder==self.machineView.displayView),@"last_input_ack":self.lastInputAck?:@{},@"application_event_router":@([NSApp isKindOfClass:WorkspaceApplication.class]),@"input_events":@{@"scroll":@(self.scrollEventCount),@"trackpad":@(self.trackpadEventCount),@"mouse":@(self.mouseEventCount),@"command_copy":@(self.copyShortcutCount),@"command_paste":@(self.pasteShortcutCount),@"command_control":@(self.controlShortcutCount),@"last_scroll":self.lastScrollMetadata?:@{}},@"host_input_method":@YES,@"copy_paste_shortcuts":@YES,@"trackpad_direction_correction":@(self.machineView.correctTrackpadDirection),@"control_version":@2,@"panel_ready":@(self.controls.panel!=nil),@"lease_live":@(BridgeAllowed()),@"automatic_clipboard_sharing":@(![self.controls.activeMode isEqual:@"off"]),@"clipboard_mode":self.controls.activeMode,@"attachment_version":@(self.controls.attachments?1:0),@"file_copy_version":@(self.controls.fileCopy?1:0),@"clipboard_reconnecting":@(self.controls.handshakeUntil>0 && self.controls.valid),@"wheel_multiplier":@(self.machineView.wheelMultiplier)} fd:fd];}
     else if([op isEqual:@"input-settings"]){
         NSNumber *gain=r[@"wheel_multiplier"],*correct=r[@"trackpad_direction_correction"];
         if((gain&&(![gain isKindOfClass:NSNumber.class]||![@[@1,@2,@4,@8]containsObject:gain]))||
@@ -713,10 +729,10 @@ static void Relay(int a,int b) {
     self.window=[[NSWindow alloc]initWithContentRect:NSMakeRect(60,60,1152,720) styleMask:(NSWindowStyleMaskTitled|NSWindowStyleMaskClosable|NSWindowStyleMaskMiniaturizable|NSWindowStyleMaskResizable) backing:NSBackingStoreBuffered defer:NO];self.window.title=[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleDisplayName"]?:@"Workspace VM";self.window.delegate=self;self.window.acceptsMouseMovedEvents=YES;
     WorkspaceMachineView *view=[[WorkspaceMachineView alloc]initWithFrame:self.window.contentView.bounds];self.machineView=view;view.wheelMultiplier=[[NSUserDefaults standardUserDefaults]doubleForKey:@"WorkspaceWheelMultiplier"];if(view.wheelMultiplier<1||view.wheelMultiplier>8)view.wheelMultiplier=2;view.correctTrackpadDirection=[[NSUserDefaults standardUserDefaults]boolForKey:@"WorkspaceCorrectTrackpadDirection"];__weak ConsoleHost *weakHost=self;view.commitTextHandler=^(NSString *text, void (^done)(BOOL)){[weakHost commitGuestText:text completion:done];};
     view.caretMoveHandler=^(NSInteger move, void (^done)(void)){[weakHost moveGuestCaret:move completion:done];};view.copyHandler=^{[weakHost copyGuestClipboard:nil];};view.pasteHandler=^{[weakHost pasteGuestClipboard:nil];};view.controlShortcutHandler=^(NSString *key,BOOL shifted){[weakHost sendGuestShortcut:key shifted:shifted];};view.autoresizingMask=NSViewWidthSizable|NSViewHeightSizable;view.virtualMachine=self.vm;view.capturesSystemKeys=NO;self.window.contentView=view;[self.window makeFirstResponder:view];
+    self.controls.guestWindow=self.window;
     [self installNetworkStatus];
     NSMenu *bar=[NSMenu new];NSMenuItem *menuItem=[NSMenuItem new];[bar addItem:menuItem];NSMenu *appMenu=[NSMenu new];
     NSMenuItem *panel=[appMenu addItemWithTitle:@"Claude 工作环境与权限…" action:@selector(show:) keyEquivalent:@""];panel.target=self.controls;
-    NSMenuItem *panic=[appMenu addItemWithTitle:@"紧急关闭全部宿主机集成" action:@selector(panic:) keyEquivalent:@""];panic.target=self.controls;
     [appMenu addItem:NSMenuItem.separatorItem];
     NSMenuItem *pause=[appMenu addItemWithTitle:@"暂停 Workspace 联网" action:@selector(changeChannel:) keyEquivalent:@""];pause.tag=1;pause.target=self;
     NSMenuItem *resume=[appMenu addItemWithTitle:@"恢复 Workspace 专用联网" action:@selector(changeChannel:) keyEquivalent:@""];resume.tag=2;resume.target=self;
@@ -741,7 +757,7 @@ static void Relay(int a,int b) {
 #ifdef WORKSPACE_FILE_RECEIVER
     NSMenuItem *files=[inputMenu addItemWithTitle:@"打开文件管理器" action:@selector(openFileManager:) keyEquivalent:@""];files.target=self;
 #endif
-    NSMenuItem *sharing=[inputMenu addItemWithTitle:@"剪贴板方向与权限…" action:@selector(show:) keyEquivalent:@""];sharing.target=self.controls;
+    NSMenuItem *sharing=[inputMenu addItemWithTitle:@"双向剪贴板…" action:@selector(show:) keyEquivalent:@""];sharing.target=self.controls;
     NSMenuItem *check=[inputMenu addItemWithTitle:@"打开输入检查页" action:@selector(openInputCheck:) keyEquivalent:@""];check.target=self;
     [inputMenu addItem:NSMenuItem.separatorItem];NSMenuItem *keypad=[inputMenu addItemWithTitle:@"恢复数字小键盘" action:@selector(restoreKeypad:) keyEquivalent:@""];keypad.target=self;
     NSMenuItem *trackpad=[inputMenu addItemWithTitle:@"触控板滚动方向与 Mac 一致" action:@selector(toggleTrackpadDirection:) keyEquivalent:@""];trackpad.target=self;trackpad.state=view.correctTrackpadDirection?NSControlStateValueOn:NSControlStateValueOff;
@@ -761,6 +777,8 @@ static void Relay(int a,int b) {
 - (void)virtualMachine:(VZVirtualMachine*)vm didStopWithError:(NSError*)error {running=NO;Log(error.localizedDescription);[NSApp terminate:nil];}
 - (BOOL)applicationShouldHandleReopen:(NSApplication*)app hasVisibleWindows:(BOOL)flag {[self.window orderFront:nil];return YES;}
 - (void)applicationWillTerminate:(NSNotification*)note {
+    self.controls.incoming=nil;
+    [self.controls.staged removeAllObjects];
     running=NO;close(self.controlFD);unlink([[rootPath stringByAppendingPathComponent:@"control.sock"]fileSystemRepresentation]);
     if([[NSFileManager defaultManager]fileExistsAtPath:[rootPath stringByAppendingPathComponent:@"ready.json"]]) {
         NSData *closed=[NSJSONSerialization dataWithJSONObject:@{@"allowed":@NO,@"valid_until_epoch":@0,@"reason":@"browser closed"} options:0 error:NULL];

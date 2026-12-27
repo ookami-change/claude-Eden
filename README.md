@@ -4,15 +4,15 @@
 
 面向 Claude 网页、Desktop、Claude Code CLI 与 Chrome 扩展的 Apple Silicon Mac 隔离工作环境。把这些入口放进同一台 Linux 虚拟机，通过专用节点统一出口，降低代理失效、应用绕过代理等情况造成的意外 IP 泄露风险。
 
-从虚拟机网络配置开始限制联网路径：不配置普通网卡，外网只能经过专用通道，没有直连回退。保留 Mac 中文输入、常用 ⌘ 快捷键与触控板操作；可按需开启文本/图片剪贴板和 SSH 签名通道，私钥始终留在宿主机。
+从虚拟机网络配置开始限制联网路径：不配置普通网卡，外网只能经过专用通道，没有直连回退。保留 Mac 中文输入、常用 ⌘ 快捷键与触控板操作；可按需开启文字、图片和文件双向剪贴板。SSH 签名通道无需把私钥复制到虚拟机。
 
-A source-only isolated workspace for Claude on Apple Silicon macOS: a no-NIC Linux VM with dedicated pinned egress, a fail-closed network lease, a pause switch, native Mac input, optional text/image clipboard sharing and selected-key SSH signing without copying private keys into the VM.
+A source-only isolated workspace for Claude on Apple Silicon macOS: a no-NIC Linux VM with dedicated pinned egress, a fail-closed network lease, a pause switch, native Mac input, optional two-way text, image and file sharing through the clipboard and selected-key SSH signing without copying private keys into the VM.
 
 > **发布范围**：通用源码、配置模板、构建工具和验收方法。不是预装账号的镜像，也不是“免封号”或匿名保证。首次从零安装仍需在目标 Mac 上完成运行验收；源码测试通过不等于你的节点、系统版本、账号及扩展已经通过验收。
 
-## 0.2.2 的工作环境面板
+## 0.3.0 的工作环境面板
 
-从应用菜单打开「Claude 工作环境与权限…」，检查出口、磁盘、输入及组件版本，管理 SSH、离线构建和单向或双向剪贴板。高权限集成默认关闭。紧急关闭宿主机集成与暂停外网各有独立开关。首次使用和旧版升级请先看[权限、工具与验收](docs/controls.md)。
+从应用菜单打开「Claude 工作环境与权限…」，检查出口、磁盘、输入及组件版本，管理 SSH、离线构建和双向剪贴板。高权限集成默认关闭。开启共享后请自行核对内容，文字和文件不做凭据扫描。首次使用和旧版升级请先看[权限、工具与验收](docs/controls.md)。
 
 ## 项目特点
 
@@ -27,7 +27,7 @@ A source-only isolated workspace for Claude on Apple Silicon macOS: a no-NIC Lin
 | DNS / UDP / IPv6 收口 | DNS 经通道内 TLS DoH；只转发公开 IPv4 TCP；拒绝 UDP associate、IPv6 目标及私网目标 |
 | 保留 Mac 输入习惯 | 宿主机中文输入法提交、常用 ⌘ 快捷键映射、触控板/鼠标区分、可调滚轮倍率 |
 | 输入保护 | 中文输入没有收到确认时提示，拦截中键误粘贴，保留其他侧键 |
-| 剪贴板与附件 | 可选单向或双向共享文本和图片。允许 Mac → VM 后可用 [⌘V 直接粘贴截图和 Finder 文件](docs/operations.md#把图片和文件贴到对话框)，默认关闭 |
+| 剪贴板与附件 | 开启后自动共享文字和图片。选中文件后按 [⌘C，切到另一端按 ⌘V](docs/operations.md#把图片和文件贴到对话框)，支持 Finder、虚拟机文件管理器和接受附件的输入框 |
 | SSH 私钥留在宿主机 | 可选、默认关闭；只允许列出明确选择的 Ed25519 公钥并请求签名，虚拟机不接收私钥 |
 | [可选 Mac 账号登录](docs/operations.md#mac-login) | 高风险，默认未安装。单独配对后可在当前 Mac 用户下执行命令，会扩大 Guest 信任范围 |
 | 可选宿主机离线构建 | 通过独立 SSH 密钥请求已核准的本机任务，断网构建、签名验包，Guest 只收到结构化回执。默认关闭 |

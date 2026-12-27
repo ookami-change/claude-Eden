@@ -6,9 +6,11 @@ import json
 import os
 import re
 import runpy
+import stat
 import tempfile
 import time
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
 LIMIT = 4*1024*1024
 PORT = '/dev/virtio-ports/org.workspacevm.clipboard.v2'
@@ -73,6 +75,7 @@ class Session:
         self.ticket = None
         self.until = 0
         self.echo = None
+        self.duplex = False
 
     def allows(self, direction):
         return self.mode in (direction, 'both') and time.monotonic() < self.until
@@ -87,13 +90,16 @@ class Session:
             if self.ticket != packet['id']:
                 self.echo = None
             self.mode, self.ticket = mode, packet['id']
+            # Never change an old peer's filtering policy or send it file frames.
+            self.duplex = (mode == 'both' and type(packet.get('fileCopy')) is int
+                           and packet['fileCopy'] == 1)
             self.until = time.monotonic()+5
             return
         if not self.allows('out') or packet.get('id') != self.ticket:
             raise ValueError()
         data = base64.b64decode(packet['data'], validate=True)
         kind = packet['kind']
-        validate(kind, data)
+        validate(kind, data, self.duplex)
         self.echo = hashlib.sha256(data).digest()
         return kind, data
 
@@ -102,17 +108,18 @@ class Session:
             return
         self.echo = None
         try:
-            validate(kind, data)
+            validate(kind, data, self.duplex)
         except ValueError:
             return dict(v=2, id=self.ticket, blocked=True)
         return dict(v=2, id=self.ticket, kind=kind, data=base64.b64encode(data).decode())
 
 
-def validate(kind, data):
+def validate(kind, data, duplex=False):
     if not 0 < len(data) <= LIMIT:
         raise ValueError()
     if kind == 'text':
-        if b'\0' in data or SECRET.search(data.decode()):
+        text = data.decode()
+        if b'\0' in data or (not duplex and SECRET.search(text)):
             raise ValueError()
     elif kind != 'png' or not data.startswith(b'\x89PNG\r\n\x1a\n'):
         raise ValueError()
@@ -122,6 +129,108 @@ def validate(kind, data):
 ATTACH_LIMIT = 32*1024*1024
 CHUNK_LIMIT = 512*1024
 RUNTIME = Path('/run/workspace-attachments')
+GNOME_FILES = 'x-special/gnome-copied-files'
+
+
+def local_files(target, raw):
+    """Decode an explicit local copy. Neither a URL nor a path crosses the port."""
+    if not raw or len(raw) > 1024*1024:
+        raise ValueError()
+    lines = raw.decode('utf-8').rstrip('\0').splitlines()
+    if target == GNOME_FILES:
+        if not lines or lines.pop(0) != 'copy':
+            raise ValueError()
+    elif target != 'text/uri-list':
+        raise ValueError()
+    paths = []
+    for line in lines:
+        if not line or line.startswith('#'):
+            continue
+        if (not line.startswith('file://') or re.search(r'[\x00-\x1f\x7f]|%(?![0-9a-fA-F]{2})', line)
+                or '?' in line or '#' in line):
+            raise ValueError()
+        uri = urlsplit(line)
+        path = unquote(uri.path, errors='strict')
+        parts = path.split('/')
+        if (uri.netloc not in ('', 'localhost') or not path.startswith('/')
+                or any(not p or p in ('.', '..') for p in parts[1:])
+                or parts[1] in ('proc', 'dev', 'sys') or len(parts) > 128
+                or parts[-1].startswith('.') or len(parts[-1].encode()) > 255
+                or re.search(r'[\x00-\x1f\x7f\\:]', path) or len(paths) >= 200):
+            raise ValueError()
+        paths.append(Path(path))
+    if not paths:
+        raise ValueError()
+    return paths
+
+
+def read_regular(path, limit):
+    # Resolve each component without following links. Opening a FIFO must never
+    # put the clipboard and heartbeat loop to sleep.
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    parent = os.open('/', flags | os.O_DIRECTORY)
+    try:
+        for part in path.parts[1:-1]:
+            sub = os.open(part, flags | os.O_DIRECTORY, dir_fd=parent)
+            os.close(parent)
+            parent = sub
+        before = os.stat(path.name, dir_fd=parent, follow_symlinks=False)
+        if not stat.S_ISREG(before.st_mode) or not 0 <= before.st_size <= limit:
+            raise ValueError()
+        fd = os.open(path.name, flags, dir_fd=parent)
+    finally:
+        os.close(parent)
+    with os.fdopen(fd, 'rb') as stream:
+        opened = os.fstat(fd)
+        if not stat.S_ISREG(opened.st_mode) or not os.path.samestat(before, opened):
+            raise ValueError()
+        data = stream.read(before.st_size+1)
+        after = os.fstat(fd)
+        if (len(data) != before.st_size or after.st_size != before.st_size
+                or after.st_ctime_ns != before.st_ctime_ns or after.st_mtime_ns != before.st_mtime_ns):
+            raise ValueError()
+        return data
+
+
+class FileCopy:
+    """One Mac copy gesture, one new Guest selection, one immutable file batch."""
+    def __init__(self, state, msg):
+        if (not state.duplex or not state.allows('in') or msg.get('id') != state.ticket
+                or type(msg.get('v')) is not int or msg['v'] != 2 or msg.get('step') != 'arm'
+                or not re.fullmatch('[A-F0-9-]{36}', msg['copy'])):
+            raise ValueError()
+        self.state = state
+        self.common = dict(v=2, id=state.ticket, copy=msg['copy'])
+        self.deadline = time.monotonic()+3
+        self.used = False
+
+    def current(self):
+        return (self.state.duplex and self.state.allows('in') and self.common['id'] == self.state.ticket
+                and time.monotonic() < self.deadline)
+
+    def packets(self, target, raw):
+        if self.used or not self.current():
+            raise ValueError()
+        self.used = True
+        self.deadline = time.monotonic()+30
+        items, payload = [], bytearray()
+        for path in local_files(target, raw):
+            if not self.current():
+                raise ValueError()
+            data = read_regular(path, ATTACH_LIMIT-len(payload))
+            items.append(dict(name=path.name, size=len(data)))
+            payload.extend(data)
+        if not self.current():
+            raise ValueError()
+        yield dict(self.common, step='begin', items=items, sha256=hashlib.sha256(payload).hexdigest())
+        for offset in range(0, len(payload), CHUNK_LIMIT):
+            if not self.current():
+                raise ValueError()
+            chunk = payload[offset:offset+CHUNK_LIMIT]
+            yield dict(self.common, step='chunk', offset=offset, data=base64.b64encode(chunk).decode())
+        if not self.current():
+            raise ValueError()
+        yield dict(self.common, step='end')
 
 
 class Batch:
@@ -226,7 +335,7 @@ class Attachments:
 
 
 class ClipboardOwner:
-    """GTK3's set_with_data is not exposed by PyGObject. Own just one MIME type."""
+    """Serve raw PNG, or the same file selection to browsers and file managers."""
     def __init__(self):
         import ctypes as c
         ptr = c.c_void_p
@@ -244,19 +353,24 @@ class ClipboardOwner:
                       c.c_uint, ptr, ptr, ptr)
         @c.CFUNCTYPE(None, ptr, ptr, c.c_uint, ptr)
         def get(_, selection, info, context):
-            data = self.data
-            if data is not None:
-                write(selection, self.target, 8, data, len(data))
+            if self.data is not None and info < len(self.formats):
+                target, data = self.formats[info]
+                write(selection, target, 8, data, len(data))
 
         @c.CFUNCTYPE(None, ptr, ptr)
         def clear(_, context):
             self.data = None
+            self.formats = []
 
         def publish(mime, data):
-            target = Target(mime.encode('ascii'), 0, 0)
-            if not assign(board, c.byref(target), 1, get, clear, None):
+            entries = [(mime.encode('ascii'), data)]
+            if mime == 'text/uri-list':
+                entries.append((GNOME_FILES.encode(), b'copy\n'+b'\n'.join(data.splitlines())))
+            targets = (Target*len(entries))(*(Target(name, 0, i) for i, (name, _) in enumerate(entries)))
+            if not assign(board, targets, len(entries), get, clear, None):
                 raise ValueError()
-            self.target, self.data = atom(target.target, 0), data
+            self.formats = [(atom(name, 0), raw) for name, raw in entries]
+            self.data = data
 
         self.data = None
         self.publish = publish
@@ -279,6 +393,9 @@ def serve(fd, directory=RUNTIME):
     batch = Batch()
     files = Attachments(directory)
     owner = ClipboardOwner()
+    armed = sending = None
+    gnome = Gdk.Atom.intern(GNOME_FILES, False)
+    uris = Gdk.Atom.intern('text/uri-list', False)
 
     def expire():
         files.expire()
@@ -297,7 +414,10 @@ def serve(fd, directory=RUNTIME):
             print('clipboard transport: '+reason, flush=True)
 
     def disconnect(reason):
+        nonlocal armed, sending
         record(reason)
+        armed = sending = None
+        state.duplex = False
         state.mode, state.ticket, state.until, state.echo = 'off', None, 0, None
         batch.reset()
 
@@ -312,10 +432,39 @@ def serve(fd, directory=RUNTIME):
         except OSError:
             disconnect('write failed')
 
+    def part(job, packets):
+        # Yield to incoming heartbeats, changes of ownership and revocation
+        # between chunks rather than monopolizing the GTK loop for a whole batch.
+        nonlocal sending
+        if sending is not job or not job.current():
+            return False
+        try:
+            packet = next(packets)
+        except (OSError, ValueError):
+            packet = dict(job.common, step='abort')
+        if sending is job and job.current():
+            send(packet)
+        if packet['step'] in ('end', 'abort'):
+            sending = None
+            return False
+        return True
+
     def changed(*args):
-        if not state.allows('in') or owner.data is not None or board.wait_is_uris_available():
+        nonlocal armed, sending
+        job, armed, sending = armed, None, None
+        if not state.allows('in') or owner.data is not None:
             return
         ticket = state.ticket
+        target = gnome if board.wait_is_target_available(gnome) else uris if board.wait_is_uris_available() else None
+        if target is not None:
+            # Never read file contents for a right click, Ctrl+C or an
+            # unsolicited clipboard update. Never fall back to sending paths.
+            if job is not None and job.current():
+                sending = job
+                selection = board.wait_for_contents(target)
+                raw = selection.get_data() if selection else None
+                GLib.idle_add(part, job, job.packets(target.name(), raw))
+            return
         text = board.wait_for_text()
         if text:
             kind, data = 'text', text.encode()
@@ -336,7 +485,7 @@ def serve(fd, directory=RUNTIME):
         return False  # one-shot timer when rearming
 
     def read(source, condition):
-        nonlocal empty_reads
+        nonlocal empty_reads, armed, sending
         try:
             if condition & fault:
                 raise ConnectionError()
@@ -365,7 +514,13 @@ def serve(fd, directory=RUNTIME):
                 continue
             try:
                 packet = json.loads(line)
+                if 'copy' in packet:
+                    armed = FileCopy(state, packet)
+                    sending = None
+                    send(dict(armed.common, step='armed'))
+                    continue
                 if 'paste' in packet:
+                    armed = sending = None
                     try:
                         result = batch.accept(state, packet)
                         if result is None:
@@ -381,12 +536,20 @@ def serve(fd, directory=RUNTIME):
                         ok = False
                     send(dict(v=2, id=state.ticket, paste=packet['paste'], staged=ok))
                     continue
+                if not state.allows('in'):
+                    armed = sending = None
                 payload = state.accept(packet)
                 if not payload:
                     if not state.allows('out') or batch.key and batch.key[0] != state.ticket:
                         batch.reset()
-                    send(dict(v=2, id=state.ticket, ready=True, attachments=1 if os.access(directory, os.W_OK) else 0))
+                    if not state.duplex or any(j and not j.current() for j in (armed, sending)):
+                        armed = sending = None
+                    reply = dict(v=2, id=state.ticket, ready=True, attachments=1 if os.access(directory, os.W_OK) else 0)
+                    if state.duplex:
+                        reply['fileCopy'] = 1
+                    send(reply)
                     continue
+                armed = sending = None
                 kind, data = payload
                 if kind == 'text':
                     board.set_text(data.decode(), -1)
