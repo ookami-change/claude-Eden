@@ -26,10 +26,14 @@ int main(void) {
         assert(ClipAllows(@"in",@"in") && !ClipAllows(@"in",@"out"));
         assert(ClipAllows(@"out",@"out") && !ClipAllows(@"out",@"in"));
         assert(!ClipAllows(@"off",@"in") && ClipAllows(@"both",@"out") && ClipAllows(@"both",@"in"));
-        for(NSString *secret in @[@"Authorization: Bearer example", @"token=example", @"sk-abcdefghijkl", @"PASSWORD: test"])
-            assert(!ClipSafe(@"text",[secret dataUsingEncoding:NSUTF8StringEncoding]));
-        assert(ClipSafe(@"text",[@"hello" dataUsingEncoding:NSUTF8StringEncoding]));
-        assert(!ClipSafe(@"png",[@"hello" dataUsingEncoding:NSUTF8StringEncoding]));
+        for(NSString *secret in @[@"Authorization: Bearer example", @"token=example", @"sk-abcdefghijkl", @"PASSWORD: test"]) {
+            NSData *sample=[secret dataUsingEncoding:NSUTF8StringEncoding];
+            assert(!ClipSafe(@"text",sample,NO)); // Legacy Guest.
+            assert(ClipSafe(@"text",sample,YES));
+        }
+        NSData *plain=[@"hello" dataUsingEncoding:NSUTF8StringEncoding];
+        assert(ClipSafe(@"text",plain,NO) && ClipSafe(@"text",plain,YES));
+        assert(!ClipSafe(@"png",plain,NO) && !ClipSafe(@"png",plain,YES));
         signal(SIGPIPE, SIG_IGN);
         char path[PROC_PIDPATHINFO_MAXSIZE];
         assert(proc_pidpath(getpid(), path, sizeof(path)) > 0);
