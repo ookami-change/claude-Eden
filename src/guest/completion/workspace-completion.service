@@ -1,5 +1,5 @@
 [Unit]
-Description=Workspace Claude completion bell for minimal Openbox desktops
+Description=Workspace Claude Desktop Code session status bell
 ConditionUser=browser
 
 [Service]

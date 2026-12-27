@@ -2,9 +2,9 @@
 
 ## Dock 完成提醒
 
-`tests/native-attention.m` 测试信号格式、静音、前后台、旧锁、连续提醒合并和角标清除，无需启动窗口。按 CI 的方式用 Cocoa 编译并运行。`tests/test_completion.py` 核对 Stop 钩子、伪终端单字节和端口不可用时的行为。Linux 的桌面测试还需 `dbus-run-session`、系统 Python 和 python3-gi，通过独立会话总线验证发送者、完成提示、等待输入和已有通知服务。缺依赖时明确跳过。
+`tests/native-attention.m` 测试信号格式、静音、前后台、旧锁、连续提醒合并和角标清除，无需启动窗口。按 CI 的方式用 Cocoa 编译并运行。`tests/test_completion.py` 使用临时状态索引和模拟进程重放忙碌、等待、稳定完成、过期、已读、自动继续、重启及索引损坏，另检查伪终端单字节和端口不可用时的行为。
 
-实机验收时将 VM 窗口置于后台，在 Guest 以 browser 身份执行一次 `/usr/bin/python3 -IB /usr/local/lib/workspace-completion.py --stop`，检查 `completion_pending`、Dock 提醒和原窗口焦点。切回 VM 检查标记清除。模拟操作只验证通道，真实任务和 Dock 动画需要分别观察。
+实机需分别核对蓝点与黄点。将 VM 窗口置于后台，观察同一任务中多次发言时灰色闪点不触发，转为完成待查看或等待输入时只提醒一次。切回 VM 检查标记清除。启动、重启、单独执行旧版 `--stop` 都不应触发。临时样本只验证逻辑与通道，不能代替真实会话的界面对照。
 
 ## 0.2.0 分项检查
 

@@ -89,11 +89,11 @@ def stage(profile, installed, output):
         (root/'workspace-mac').write_text(render('guest/workspace-mac.py', profile))
         service = 'workspace-clipboard-agent.service'
         shutil.copyfile(REPO/'src/guest/systemd'/service, guest/service)
-        # Independently installable. Never turn on hooks during ordinary upgrades.
+        # Optional Desktop session watcher. No hooks or notification provider.
         completion = root/'completion'
         completion.mkdir()
         for name in ('workspace-completion.py', '80-workspace-completion.rules',
-                     '80-workspace-completion.json', 'workspace-completion.service'):
+                     'workspace-completion.service'):
             shutil.copyfile(REPO/'src/guest/completion'/name, completion/name)
         app = root/installed.name
         # Rebuild only from release sources. Preserve the local identifier, name and reviewed icon.
