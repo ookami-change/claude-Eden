@@ -338,12 +338,47 @@ static void Relay(int a,int b) {
     }});
     return YES;
 }
+- (void)applicationDidBecomeActive:(NSNotification *)notification {
+    (void)notification;
+    if(self.controls.expired)[self.controls tick];
+}
 - (void)windowDidResignKey:(NSNotification *)notification { (void)notification; self.pasteGeneration++; }
+// A paste can be the first event after a long menu tracking loop or a suspended VM.
+// Wait only for that gesture. Never send Ctrl-V against stale Guest contents.
+- (void)retryAttachment:(NSUInteger)generation revision:(NSInteger)revision
+                  grant:(NSArray*)grant until:(NSTimeInterval)deadline {
+    if(self.pasteGeneration!=generation || !self.window.isKeyWindow ||
+       self.window.firstResponder!=self.machineView || self.vm.state!=VZVirtualMachineStateRunning ||
+       !self.controls.valid || ![self.controls.stamp isEqual:grant] ||
+       NSPasteboard.generalPasteboard.changeCount!=revision)return;
+    if(NSProcessInfo.processInfo.systemUptime>=deadline){
+        [self inputNotice:@"还未连接到虚拟机剪贴板，请查看面板中的剪贴板状态。"];return;
+    }
+    if(ClipAllows(self.controls.activeMode,@"out")){
+        [self pasteAttachments];return;
+    }
+    __weak ConsoleHost *weakHost=self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,100*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+        [weakHost retryAttachment:generation revision:revision grant:grant until:deadline];
+    });
+}
 - (void)pasteGuestClipboard:(id)sender {
     if(self.vm.state!=VZVirtualMachineStateRunning)return;
     self.pasteShortcutCount++;
     self.pasteGeneration++;
     if(self.controls.paste)[self.controls finishPaste:NO];
+    if(ClipAllows(self.controls.mode,@"out") && !ClipAllows(self.controls.activeMode,@"out")){
+        [self.controls tick];
+        if(!self.controls.valid)return;
+        NSPasteboard *board=NSPasteboard.generalPasteboard;
+        if([board.types containsObject:NSPasteboardTypeFileURL] || HasImage(board)){
+            [self retryAttachment:self.pasteGeneration revision:board.changeCount grant:self.controls.stamp
+                            until:NSProcessInfo.processInfo.systemUptime+5];
+        }else{
+            [self inputNotice:@"剪贴板正在重连，请在连接成功后重新复制并粘贴。"];
+        }
+        return;
+    }
     if(ClipAllows(self.controls.activeMode,@"out") && [self pasteAttachments])return;
     if(self.guestInputReady){[self sendInputPacket:@{@"op":@"paste"}];return;}
     [self runGuestInputCommand:@[@"/usr/local/bin/workspace-input-bridge",@"paste"] completion:^(NSDictionary *result){
@@ -482,7 +517,7 @@ static void Relay(int a,int b) {
     NSDictionary *r=[NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
     if(![r isKindOfClass:NSDictionary.class]){[self reply:@{@"error":@"Invalid request"} fd:fd];return;}
     NSString *op=r[@"op"];
-    if([op isEqual:@"status"]){[self reply:@{@"state":@(self.vm.state),@"network_devices":@(self.vm.networkDevices.count),@"shared_directories":@(self.vm.directorySharingDevices.count),@"transport":@"Virtio socket -> dedicated IPv4 gateway",@"socket_devices":@(self.vm.socketDevices.count),@"disk_caching_mode":@(self.rootDisk.cachingMode),@"disk_sync_mode":@(self.rootDisk.synchronizationMode),@"proxy_task_running":@(self.listener!=nil),@"memory_gib":@6,@"cpu_count":@4,@"input_version":@7,@"common_command_shortcuts":@YES,@"scroll_position_forwarding":@YES,@"private_input_channel_ready":@(self.guestInputReady),@"separate_input_responder":@(self.window.firstResponder==self.machineView),@"display_is_first_responder":@(self.window.firstResponder==self.machineView.displayView),@"last_input_ack":self.lastInputAck?:@{},@"application_event_router":@([NSApp isKindOfClass:WorkspaceApplication.class]),@"input_events":@{@"scroll":@(self.scrollEventCount),@"trackpad":@(self.trackpadEventCount),@"mouse":@(self.mouseEventCount),@"command_copy":@(self.copyShortcutCount),@"command_paste":@(self.pasteShortcutCount),@"command_control":@(self.controlShortcutCount),@"last_scroll":self.lastScrollMetadata?:@{}},@"host_input_method":@YES,@"copy_paste_shortcuts":@YES,@"trackpad_direction_correction":@(self.machineView.correctTrackpadDirection),@"control_version":@2,@"panel_ready":@(self.controls.panel!=nil),@"lease_live":@(BridgeAllowed()),@"automatic_clipboard_sharing":@(![self.controls.activeMode isEqual:@"off"]),@"clipboard_mode":self.controls.activeMode,@"attachment_version":@(self.controls.attachments?1:0),@"wheel_multiplier":@(self.machineView.wheelMultiplier)} fd:fd];}
+    if([op isEqual:@"status"]){[self reply:@{@"state":@(self.vm.state),@"network_devices":@(self.vm.networkDevices.count),@"shared_directories":@(self.vm.directorySharingDevices.count),@"transport":@"Virtio socket -> dedicated IPv4 gateway",@"socket_devices":@(self.vm.socketDevices.count),@"disk_caching_mode":@(self.rootDisk.cachingMode),@"disk_sync_mode":@(self.rootDisk.synchronizationMode),@"proxy_task_running":@(self.listener!=nil),@"memory_gib":@6,@"cpu_count":@4,@"input_version":@7,@"common_command_shortcuts":@YES,@"scroll_position_forwarding":@YES,@"private_input_channel_ready":@(self.guestInputReady),@"separate_input_responder":@(self.window.firstResponder==self.machineView),@"display_is_first_responder":@(self.window.firstResponder==self.machineView.displayView),@"last_input_ack":self.lastInputAck?:@{},@"application_event_router":@([NSApp isKindOfClass:WorkspaceApplication.class]),@"input_events":@{@"scroll":@(self.scrollEventCount),@"trackpad":@(self.trackpadEventCount),@"mouse":@(self.mouseEventCount),@"command_copy":@(self.copyShortcutCount),@"command_paste":@(self.pasteShortcutCount),@"command_control":@(self.controlShortcutCount),@"last_scroll":self.lastScrollMetadata?:@{}},@"host_input_method":@YES,@"copy_paste_shortcuts":@YES,@"trackpad_direction_correction":@(self.machineView.correctTrackpadDirection),@"control_version":@2,@"panel_ready":@(self.controls.panel!=nil),@"lease_live":@(BridgeAllowed()),@"automatic_clipboard_sharing":@(![self.controls.activeMode isEqual:@"off"]),@"clipboard_mode":self.controls.activeMode,@"attachment_version":@(self.controls.attachments?1:0),@"clipboard_reconnecting":@(self.controls.handshakeUntil>0 && self.controls.valid),@"wheel_multiplier":@(self.machineView.wheelMultiplier)} fd:fd];}
     else if([op isEqual:@"input-settings"]){
         NSNumber *gain=r[@"wheel_multiplier"],*correct=r[@"trackpad_direction_correction"];
         if((gain&&(![gain isKindOfClass:NSNumber.class]||![@[@1,@2,@4,@8]containsObject:gain]))||

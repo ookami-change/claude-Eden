@@ -69,7 +69,7 @@ def stage(profile, installed, output):
     if info['CFBundleExecutable'] != BINARY.name or info['NSPrincipalClass'] != 'WorkspaceApplication':
         raise ValueError('Incompatible app')
     info['CFBundleVersion'] = str(int(info['CFBundleVersion'])+1)
-    info['CFBundleShortVersionString'] = '1.6.1'
+    info['CFBundleShortVersionString'] = '1.6.2'
     with tempfile.TemporaryDirectory(dir=output.parent) as folder:
         temp = Path(folder)
         root = temp/'stage'

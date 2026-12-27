@@ -66,6 +66,8 @@ static NSArray *PolicyStamp(void) {
 @property(copy) NSArray *stamp;
 @property NSInteger change;
 @property NSTimeInterval readyUntil;
+@property NSTimeInterval handshakeUntil;
+@property(copy) NSData *epoch;
 @property NSTimeInterval nextPing;
 @property BOOL writing;
 @property BOOL attachments;
@@ -87,7 +89,7 @@ static NSArray *PolicyStamp(void) {
     return self;
 }
 - (BOOL)valid {
-    return !IntegrationsLocked() && [self.stamp isEqual:PolicyStamp()];
+    return !IntegrationsLocked() && [self.epoch isEqual:IntegrationEpoch()] && [self.stamp isEqual:PolicyStamp()];
 }
 - (NSString*)activeMode {
     return self.readyUntil>NSProcessInfo.processInfo.systemUptime && self.valid?self.mode:@"off";
@@ -134,18 +136,35 @@ static NSArray *PolicyStamp(void) {
     self.attachments=NO;
     [self finishPaste:NO];
     BOOL connected=self.session!=nil;
-    self.mode=@"off";self.session=nil;self.stamp=nil;self.readyUntil=0;
+    self.mode=@"off";self.session=nil;self.stamp=nil;self.epoch=nil;self.readyUntil=0;self.handshakeUntil=0;
     if(connected && !self.writing){
         NSData *message=[[NSString stringWithFormat:@"{\"v\":2,\"id\":\"%@\",\"mode\":\"off\"}\n",
                           NSUUID.UUID.UUIDString]dataUsingEncoding:NSUTF8StringEncoding];
         write(self.tx.fileHandleForWriting.fileDescriptor,message.bytes,message.length);
     }
 }
+- (BOOL)expired {
+    double now=NSProcessInfo.processInfo.systemUptime;
+    return (self.readyUntil>0 && self.readyUntil<=now) || (self.handshakeUntil>0 && self.handshakeUntil<=now);
+}
+- (void)handshake {
+    // Keep only the operator's current in-memory grant. Never reuse old data or acknowledgements.
+    self.attachments=NO;
+    self.readyUntil=0;
+    self.session=NSUUID.UUID.UUIDString;
+    self.handshakeUntil=NSProcessInfo.processInfo.systemUptime+5;
+    self.nextPing=0;
+    [self finishPaste:NO];
+}
+- (NSInteger)clipboardRevision {
+    return NSPasteboard.generalPasteboard.changeCount;
+}
 - (void)tick {
     if([self.mode isEqual:@"off"])return;
     if(!self.valid){[self disable];self.status.stringValue=@"授权已变化，剪贴板关闭";return;}
-    if(self.readyUntil>0 && self.readyUntil<=NSProcessInfo.processInfo.systemUptime){
-        [self disable];self.status.stringValue=@"剪贴板已断开，请重新授权";return;
+    if(self.expired){
+        [self handshake];
+        self.status.stringValue=@"正在重连剪贴板，传输已暂停";
     }
     if(self.paste && (!self.paste.current() || !self.attachments ||
        ![self.paste.ticket isEqual:self.session] || !ClipAllows(self.activeMode,@"out") ||
@@ -184,6 +203,7 @@ static NSArray *PolicyStamp(void) {
 - (void)receive:(NSDictionary*)msg {
     if(![msg isKindOfClass:NSDictionary.class] || ![msg[@"v"] isEqual:@2] ||
        ![self.session isEqual:msg[@"id"]] || !self.valid)return;
+    if(self.expired){[self tick];return;}
     if(msg[@"paste"]){
         if([msg[@"paste"]isEqual:self.paste.identifier] && (self.paste.sent || [msg[@"staged"]isEqual:@NO]))
             [self finishPaste:[msg[@"staged"]isEqual:@YES]];
@@ -191,8 +211,10 @@ static NSArray *PolicyStamp(void) {
     }
     if([msg[@"ready"]isEqual:@YES]){
         self.attachments=[msg[@"attachments"]isEqual:@1];
-        if(self.readyUntil<=NSProcessInfo.processInfo.systemUptime){
-            self.change=NSPasteboard.generalPasteboard.changeCount;
+        if(!self.readyUntil){
+            // Changes while disconnected are never replayed as automatic clipboard traffic.
+            self.change=self.clipboardRevision;
+            self.handshakeUntil=0;
             self.status.stringValue=self.attachments && ClipAllows(self.mode,@"out")?@"剪贴板已连接 · 可直接粘贴附件":@"剪贴板 v2 已连接";
         }
         self.readyUntil=NSProcessInfo.processInfo.systemUptime+5;return;
@@ -233,7 +255,8 @@ static NSArray *PolicyStamp(void) {
             if(msg)dispatch_sync(dispatch_get_main_queue(),^{[weakPanel receive:msg];});
         }
     };
-    [NSTimer scheduledTimerWithTimeInterval:.35 repeats:YES block:^(__unused NSTimer *timer){[weakPanel tick];}];
+    NSTimer *heartbeat=[NSTimer timerWithTimeInterval:.35 repeats:YES block:^(__unused NSTimer *timer){[weakPanel tick];}];
+    [NSRunLoop.mainRunLoop addTimer:heartbeat forMode:NSRunLoopCommonModes];
 }
 - (void)run:(NSArray*)args {
     NSString *action=args.firstObject;
@@ -256,9 +279,10 @@ static NSArray *PolicyStamp(void) {
             [self.report scrollRangeToVisible:NSMakeRange(0,0)];
             self.status.stringValue=success?@"已完成":@"未完成";
             if(success && [action isEqual:@"clipboard"] && ![args.lastObject isEqual:@"off"]){
+                self.epoch=epoch;
                 self.stamp=reply[@"stamp"];
                 if(!self.valid){[self disable];self.status.stringValue=@"授权已失效";return;}
-                self.session=NSUUID.UUID.UUIDString;self.mode=args.lastObject;self.nextPing=0;
+                self.mode=args.lastObject;[self handshake];
                 self.status.stringValue=@"等待剪贴板 v2 握手";
             }
             if(success && reply[@"confirm"]){

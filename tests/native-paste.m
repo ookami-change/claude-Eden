@@ -10,6 +10,51 @@
 - (BOOL)valid {return YES;}
 @end
 
+// Exercise a real policy stamp without touching a running VM, app or desktop clipboard.
+@interface SessionFixture: WorkspacePanel
+@property(copy) NSDictionary *ping;
+@end
+@implementation SessionFixture
+- (NSInteger)clipboardRevision {return 81;}
+- (void)transmit:(NSDictionary*)message {self.ping=message;}
+@end
+
+static void SessionTests(NSURL *folder) {
+    rootPath=[folder.path stringByAppendingPathComponent:@"isolated-vm"];
+    NSString *policy=BaseFile(@"permissions.json"),*grants=BaseFile(@"grants.json");
+    assert([@"{}" writeToFile:policy atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
+    assert([@"{\"clipboard\":[\"example\",\"both\"]}" writeToFile:grants atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
+    assert(!chmod(policy.fileSystemRepresentation,0600) && !chmod(grants.fileSystemRepresentation,0600));
+    SessionFixture *session=[SessionFixture new];
+    session.stamp=PolicyStamp();session.epoch=IntegrationEpoch();
+    session.mode=@"both";session.session=NSUUID.UUID.UUIDString;
+    session.attachments=YES;session.readyUntil=.001;
+    NSString *prior=session.session;
+    NSDictionary *stale=@{@"v":@2,@"id":prior,@"ready":@YES,@"attachments":@1};
+    [session receive:stale];
+    assert([session.activeMode isEqual:@"off"] && !session.attachments && session.handshakeUntil>0);
+    assert(![session.session isEqual:prior] && [session.ping[@"id"]isEqual:session.session]);
+    assert([session.ping[@"mode"]isEqual:@"both"] && !session.ping[@"data"]);
+    [session receive:stale];assert([session.activeMode isEqual:@"off"]);
+    NSString *unanswered=session.session;
+    session.handshakeUntil=.001;[session tick];
+    assert(![session.session isEqual:unanswered]);
+    [session receive:@{@"v":@2,@"id":session.session,@"ready":@YES,@"attachments":@1}];
+    assert([session.activeMode isEqual:@"both"] && session.attachments && !session.handshakeUntil);
+    assert(session.change==81);
+    session.readyUntil=.001;session.ping=nil;
+    assert([@"true" writeToFile:BaseFile(@"emergency.lock") atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
+    [session tick];
+    assert(!session.session && !session.ping && [session.mode isEqual:@"off"]);
+    assert([NSFileManager.defaultManager removeItemAtPath:BaseFile(@"emergency.lock") error:NULL]);
+    [session tick];assert(!session.session && !session.ping);
+    session.mode=@"both";session.epoch=IntegrationEpoch();session.stamp=PolicyStamp();
+    [session handshake];
+    assert([@"{}" writeToFile:grants atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
+    [session tick];assert(!session.session && !session.ping && [session.mode isEqual:@"off"]);
+    puts("Reconnected only a live grant. Ignored old acks, skipped backlog, respected lock and revocation.");
+}
+
 int main(void) {
     @autoreleasepool {
         NSURL *folder=[NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString]];
@@ -53,6 +98,7 @@ int main(void) {
         [controls receive:ack];[controls receive:ack];assert(result==1);
         focused=NO;controls.paste=paste;[controls receive:ack];assert(result==0);
         focused=YES;controls.mode=@"in";controls.paste=paste;[controls receive:ack];assert(result==-1);
+        SessionTests(folder);
         assert([fm removeItemAtURL:folder error:NULL]);
         puts("Attachment framing, single-use ack, revocation and focus checks passed");
     }
