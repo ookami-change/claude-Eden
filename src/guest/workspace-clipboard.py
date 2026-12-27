@@ -58,14 +58,12 @@ class Frames:
 
 def read_block(fd):
     # A Virtio console can signal readability and still return zero bytes.
-    # Back off on a transient disconnect instead of killing GTK and losing the port.
+    # A zero-length packet is distinct from a hangup or a device error.
     try:
         return os.read(fd, 65536)
     except OSError as exc:
         if exc.errno in (errno.EAGAIN, errno.EINTR):
             return None
-        if exc.errno in (errno.ENODEV, errno.EIO, errno.EPIPE):
-            return b''
         raise
 
 
@@ -291,12 +289,15 @@ def serve(fd, directory=RUNTIME):
 
     last_fault = {}
 
-    def disconnect(reason):
+    def record(reason):
         # Only fixed error classes, rate limited. No payload, path, ticket or exception.
         now = time.monotonic()
         if now-last_fault.get(reason, -60) >= 60:
             last_fault[reason] = now
             print('clipboard transport: '+reason, flush=True)
+
+    def disconnect(reason):
+        record(reason)
         state.mode, state.ticket, state.until, state.echo = 'off', None, 0, None
         batch.reset()
 
@@ -327,21 +328,37 @@ def serve(fd, directory=RUNTIME):
         if packet and ticket == state.ticket:
             send(packet)
 
+    fault = GLib.IO_HUP | GLib.IO_ERR | GLib.IO_NVAL
+    empty_reads = 0
+
     def watch():
-        GLib.io_add_watch(fd, GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR, read)
-        return False  # one-shot timer when rearming after EOF
+        GLib.io_add_watch(fd, GLib.IO_IN | fault, read)
+        return False  # one-shot timer when rearming
 
     def read(source, condition):
-        chunk = read_block(fd)
+        nonlocal empty_reads
+        try:
+            if condition & fault:
+                raise ConnectionError()
+            chunk = read_block(fd)
+        except OSError:
+            disconnect('port disconnected')
+            frames.reset()
+            empty_reads = 0
+            GLib.timeout_add(120, watch)
+            return False
         if chunk is None:
             return True
         if not chunk:
-            # Invalidate the transfer and require a fresh heartbeat. Closing and
-            # reopening the port here discards subsequent bytes from the host.
-            disconnect('port empty')
-            frames.reset()
-            GLib.timeout_add(120, watch)
-            return False
+            # Apple Virtio can interleave empty packets with data from one line.
+            # Do not discard the partial frame, sleep per packet, or renew access.
+            empty_reads += 1
+            record('empty packet')
+            if empty_reads > 8:
+                GLib.timeout_add(20, watch)
+                return False
+            return True
+        empty_reads = 0
         for line in frames.feed(chunk):
             if line is None:
                 disconnect('oversize frame')
@@ -360,6 +377,7 @@ def serve(fd, directory=RUNTIME):
                         Gdk.Display.get_default().sync()
                         ok = owner.data is not None
                     except Exception:
+                        record('attachment rejected')
                         ok = False
                     send(dict(v=2, id=state.ticket, paste=packet['paste'], staged=ok))
                     continue

@@ -44,10 +44,26 @@ class Framing(unittest.TestCase):
         with self.assertRaises(ValueError):
             clip.validate('png', data+b'x')
 
+    def test_empty_fragment_cannot_extend_grant(self):
+        state, frames = clip.Session(), clip.Frames()
+        packet = dict(v=2, id='A'*36, kind='text', data='YWJj')
+        line = json.dumps(packet).encode()+b'\n'
+        with patch.object(clip.time, 'monotonic', return_value=10) as clock:
+            state.accept(dict(v=2, id=packet['id'], mode='both'))
+            self.assertEqual(list(frames.feed(line[:12])), [])
+            self.assertEqual(list(frames.feed(b'')), [])
+            clock.return_value = 15
+            record, = frames.feed(line[12:])
+            self.assertEqual(json.loads(record), packet)
+            with self.assertRaises(ValueError):
+                state.accept(packet)
+            self.assertIsNone(state.offer('text', b'abc'))
+
     def test_transient_port_conditions(self):
         with patch.object(clip.os, 'read', side_effect=[
                 BlockingIOError(errno.EAGAIN, ''), OSError(errno.EIO, ''), b'', b'ping\n']):
             self.assertIsNone(clip.read_block(9))
-            self.assertEqual(clip.read_block(9), b'')
+            with self.assertRaises(OSError):
+                clip.read_block(9)
             self.assertEqual(clip.read_block(9), b'')
             self.assertEqual(clip.read_block(9), b'ping\n')

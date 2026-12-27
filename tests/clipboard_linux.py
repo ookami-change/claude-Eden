@@ -38,13 +38,21 @@ def exercise():
 from pathlib import Path
 app = runpy.run_path("workspace-clipboard.py")
 serve = app["serve"]
-original = app["read_block"]
-first = [True]
+import os
+# Split every message, including the grant and the image, in the middle.
+# Empty packets alternate with valid fragments; no new delimiter is inserted.
+gap = False
+remaining = 256
 def transient(fd):
-    if first:
-        first.clear()
-        return b''
-    return original(fd)
+    global gap, remaining
+    if gap:
+        gap = False
+        return b""
+    if remaining:
+        remaining -= 1
+        gap = True
+        return os.read(fd, 31)
+    return os.read(fd, 4096)
 serve.__globals__["read_block"] = transient
 serve(int(sys.argv[1]), Path.cwd())"""
     local, channel = socket.socketpair()
