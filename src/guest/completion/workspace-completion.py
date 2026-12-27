@@ -1,8 +1,10 @@
 #!/usr/bin/python3
 """One-way, best-effort completion bell. Never read a Claude transcript."""
 import os
+import select
 import stat
 import sys
+import time
 
 PORT = '/dev/virtio-ports/org.workspacevm.completion.v1'
 DESKTOP = '/usr/lib/claude-desktop/claude-desktop'
@@ -11,11 +13,22 @@ FINISHED = frozenset(('Claude finished a task', 'Claude finished the response', 
 
 
 def ring():
-    # No blocking, retries, or queued events when paired with an older host.
+    # A freshly opened Virtio port can return EAGAIN before the host sees it.
+    # Never queue events for a missing host or retry a successful write.
     try:
         fd = os.open(PORT, os.O_WRONLY | os.O_NONBLOCK | os.O_NOCTTY)
         try:
-            return stat.S_ISCHR(os.fstat(fd).st_mode) and os.write(fd, b'D') == 1
+            if not stat.S_ISCHR(os.fstat(fd).st_mode):
+                return False
+            deadline = time.monotonic() + .25
+            for _ in range(8):
+                try:
+                    return os.write(fd, b'D') == 1
+                except BlockingIOError:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0 or not select.select([], [fd], [], remaining)[1]:
+                        return False
+            return False
         finally:
             os.close(fd)
     except OSError:

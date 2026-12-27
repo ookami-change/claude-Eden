@@ -56,6 +56,23 @@ class Completion(unittest.TestCase):
         with patch.object(bell.os, 'open', side_effect=BlockingIOError):
             self.assertFalse(bell.ring())
 
+    def test_virtio_waits_for_first_writable_event_and_stops(self):
+        with patch.object(bell, 'PORT', os.devnull), patch.object(bell.os, 'write') as write, \
+                patch.object(bell.select, 'select') as wait:
+            write.side_effect = [BlockingIOError(), 1]
+            wait.return_value = ([], [1], [])
+            self.assertTrue(bell.ring())
+            self.assertEqual(write.call_count, 2)
+            self.assertEqual(wait.call_count, 1)
+            self.assertTrue(0 < wait.call_args.args[-1] <= .25)
+            write.side_effect = BlockingIOError()
+            wait.return_value = ([], [], [])
+            self.assertFalse(bell.ring())
+            self.assertEqual(write.call_count, 3)
+            wait.return_value = ([], [1], [])
+            self.assertFalse(bell.ring())
+            self.assertEqual(write.call_count, 11)
+
     def test_cli_rejects_arbitrary_operands_without_output(self):
         result = subprocess.run([sys.executable, '-IB', SCRIPT, '--stop', 'unexpected'],
                                 input=b'private session', capture_output=True, timeout=4)

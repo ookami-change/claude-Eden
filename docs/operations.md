@@ -54,7 +54,7 @@ Manager 和 Pause 应用调用相同控制器。Pause 后 VM 不能回退到直�
 | `80-workspace-completion.json` | `/etc/claude-code/managed-settings.d/` | 可选 Code 模式。需版本支持[独立配置片段](https://code.claude.com/docs/en/managed-settings)，不编辑已有设置 |
 | `workspace-completion.service` | `/etc/systemd/user/` | 可选 Openbox 模式。依赖 python3-gi 和会话总线，仅在专用单用户 VM 内用 `systemctl --global enable workspace-completion.service` 启用 |
 
-安装到已启动的新主机时，在 Guest 内执行 `udevadm control --reload-rules`，只对专用设备执行 `udevadm trigger --action=add --settle /dev/virtio-ports/org.workspacevm.completion.v1`，或下次启动时生效。重新进入桌面会话后检查接收器，Code 配置用新会话验证。Mac 控制状态的 `completion_version`、`completion_enabled` 和 `completion_pending` 分别代表通道版本、提醒开关和待查看标记。
+安装到已启动的新主机时，在 Guest 内执行 `udevadm control --reload-rules`，只对专用设备执行 `udevadm trigger --action=add /dev/virtio-ports/org.workspacevm.completion.v1`，或下次启动时生效。等待设备归属变为 browser 且权限为 0200。重新进入桌面会话后检查接收器，Code 配置用新会话验证。Mac 控制状态的 `completion_version`、`completion_enabled` 和 `completion_pending` 分别代表通道版本、提醒开关和待查看标记。
 
 撤销时先关闭应用菜单开关。在 Guest 用户会话停止本次安装的接收器，使用 `systemctl --global disable workspace-completion.service` 取消启用。只删除与安装记录哈希一致的本次新增文件。正常重启后核对设备权限及原配置。若使用固定组件校验清单，安装和撤销时均应配套复核清单。
 
