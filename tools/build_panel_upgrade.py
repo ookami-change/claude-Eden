@@ -31,7 +31,7 @@ def validate(profile):
     if not all(type(v) is int and 1024 <= v <= 65535 for v in ports) or len(set(ports)) != len(ports):
         raise ValueError('Expected distinct unprivileged TCP ports')
     if type(profile['file_receiver']) is not bool or profile['input'] in (
-            'workspace.maint', 'org.workspacevm.clipboard.v2'):
+            'workspace.maint', 'org.workspacevm.clipboard.v2', 'org.workspacevm.completion.v1'):
         raise ValueError('Invalid integration')
 
 
@@ -68,8 +68,8 @@ def stage(profile, installed, output):
     info = plistlib.loads((installed/plist).read_bytes())
     if info['CFBundleExecutable'] != BINARY.name or info['NSPrincipalClass'] != 'WorkspaceApplication':
         raise ValueError('Incompatible app')
-    info['CFBundleVersion'] = str(max(13, int(info['CFBundleVersion'])+1))
-    info['CFBundleShortVersionString'] = '1.7.0'
+    info['CFBundleVersion'] = str(max(14, int(info['CFBundleVersion'])+1))
+    info['CFBundleShortVersionString'] = '1.8.0'
     with tempfile.TemporaryDirectory(dir=output.parent) as folder:
         temp = Path(folder)
         root = temp/'stage'
@@ -89,6 +89,12 @@ def stage(profile, installed, output):
         (root/'workspace-mac').write_text(render('guest/workspace-mac.py', profile))
         service = 'workspace-clipboard-agent.service'
         shutil.copyfile(REPO/'src/guest/systemd'/service, guest/service)
+        # Independently installable. Never turn on hooks during ordinary upgrades.
+        completion = root/'completion'
+        completion.mkdir()
+        for name in ('workspace-completion.py', '80-workspace-completion.rules',
+                     '80-workspace-completion.json', 'workspace-completion.service'):
+            shutil.copyfile(REPO/'src/guest/completion'/name, completion/name)
         app = root/installed.name
         # Rebuild only from release sources. Preserve the local identifier, name and reviewed icon.
         (app/BINARY.parent).mkdir(parents=True)

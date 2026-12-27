@@ -1,0 +1,1 @@
+SUBSYSTEM=="virtio-ports", ATTR{name}=="org.workspacevm.completion.v1", OWNER="browser", MODE="0200"

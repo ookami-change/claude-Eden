@@ -24,6 +24,7 @@ A source-only isolated workspace for Claude on Apple Silicon macOS: a no-NIC Lin
 | 断线保护 | 节点失败时连接失败，不切换其他节点或 DIRECT；专用通道退出、暂停或租约过期时停止转发；监测进程停止后最多保留至当前租约截止 |
 | 出口状态浮标 | 窗口实时显示通过核验的出口地区、暂停或授权过期状态，不展示原始 IP 和错误日志 |
 | 一键暂停 | 单独暂停 Workspace 外网，保留虚拟机窗口和本地输入通道；不改宿主机日常分流规则 |
+| [Claude 完成提醒](docs/operations.md#claude-完成提醒) | 可选。虚拟机在后台时，主会话结束一轮回复后让 Dock 图标短暂跳动，切回窗口清除圆点 |
 | DNS / UDP / IPv6 收口 | DNS 经通道内 TLS DoH；只转发公开 IPv4 TCP；拒绝 UDP associate、IPv6 目标及私网目标 |
 | 保留 Mac 输入习惯 | 宿主机中文输入法提交、常用 ⌘ 快捷键映射、触控板/鼠标区分、可调滚轮倍率 |
 | 输入保护 | 中文输入没有收到确认时提示，拦截中键误粘贴，保留其他侧键 |

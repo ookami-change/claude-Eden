@@ -1,6 +1,7 @@
 #import <Cocoa/Cocoa.h>
 #import <Virtualization/Virtualization.h>
 #import "workspace-input.h"
+#import "workspace-attention.h"
 #ifdef WORKSPACE_FILE_RECEIVER
 #import <CommonCrypto/CommonCrypto.h>
 #endif
@@ -149,6 +150,9 @@ static void Relay(int a,int b) {
 @property(strong) NSDictionary *lastScrollMetadata;
 @property(strong) NSPipe *inputPortIn;
 @property(strong) NSPipe *inputPortOut;
+@property(strong) NSPipe *completionInput;
+@property(strong) NSPipe *completionOutput;
+@property(strong) WorkspaceAttention *attention;
 @property BOOL guestInputReady;
 @property NSUInteger inputSequence;
 @property(strong) NSDictionary *lastInputAck;
@@ -160,6 +164,34 @@ static void Relay(int a,int b) {
 - (void)sendGuestShortcut:(NSString*)key shifted:(BOOL)shifted;
 @end
 @implementation ConsoleHost
+- (void)startCompletionChannel {
+    self.attention=[WorkspaceAttention new];
+    self.attention.enabled=![[NSUserDefaults standardUserDefaults]boolForKey:@"WorkspaceMuteCompletion"];
+    self.attention.show=^(BOOL pending){
+        NSApp.dockTile.badgeLabel=pending?@"•":nil;
+        if(pending)[NSApp requestUserAttention:NSInformationalRequest];
+    };
+    __weak ConsoleHost *weakHost=self;
+    self.completionOutput.fileHandleForReading.readabilityHandler=^(NSFileHandle *handle){
+        NSData *data=handle.availableData;
+        if(!data.length){handle.readabilityHandler=nil;return;}
+        if(!WorkspaceCompletionBytes(data))return;
+        // Apply backpressure here so a flooding Guest cannot queue unlimited UI work.
+        dispatch_sync(dispatch_get_main_queue(),^{
+            ConsoleHost *host=weakHost;
+            if(!host || host.headless || host.shuttingDown)return;
+            [host.attention completedAt:NSProcessInfo.processInfo.systemUptime
+                          inBackground:!NSApp.isActive
+                             available:host.vm.state==VZVirtualMachineStateRunning && !IntegrationsLocked()];
+        });
+    };
+}
+- (void)toggleCompletion:(NSMenuItem *)item {
+    self.attention.enabled=!self.attention.enabled;
+    if(!self.attention.enabled)[self.attention clear];
+    item.state=self.attention.enabled?NSControlStateValueOn:NSControlStateValueOff;
+    [[NSUserDefaults standardUserDefaults]setBool:!self.attention.enabled forKey:@"WorkspaceMuteCompletion"];
+}
 - (void)sendInputPacket:(NSDictionary*)packet {
     if(!self.guestInputReady || IntegrationsLocked())return;
     NSData *epoch=IntegrationEpoch();
@@ -344,6 +376,7 @@ static void Relay(int a,int b) {
 }
 - (void)applicationDidBecomeActive:(NSNotification *)notification {
     (void)notification;
+    [self.attention clear];
     if(self.controls.expired)[self.controls tick];
 }
 - (void)windowDidResignKey:(NSNotification *)notification { (void)notification; self.pasteGeneration++; }
@@ -533,7 +566,7 @@ static void Relay(int a,int b) {
     NSDictionary *r=[NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
     if(![r isKindOfClass:NSDictionary.class]){[self reply:@{@"error":@"Invalid request"} fd:fd];return;}
     NSString *op=r[@"op"];
-    if([op isEqual:@"status"]){[self reply:@{@"state":@(self.vm.state),@"network_devices":@(self.vm.networkDevices.count),@"shared_directories":@(self.vm.directorySharingDevices.count),@"transport":@"Virtio socket -> dedicated IPv4 gateway",@"socket_devices":@(self.vm.socketDevices.count),@"disk_caching_mode":@(self.rootDisk.cachingMode),@"disk_sync_mode":@(self.rootDisk.synchronizationMode),@"proxy_task_running":@(self.listener!=nil),@"memory_gib":@6,@"cpu_count":@4,@"input_version":@7,@"common_command_shortcuts":@YES,@"scroll_position_forwarding":@YES,@"private_input_channel_ready":@(self.guestInputReady),@"separate_input_responder":@(self.window.firstResponder==self.machineView),@"display_is_first_responder":@(self.window.firstResponder==self.machineView.displayView),@"last_input_ack":self.lastInputAck?:@{},@"application_event_router":@([NSApp isKindOfClass:WorkspaceApplication.class]),@"input_events":@{@"scroll":@(self.scrollEventCount),@"trackpad":@(self.trackpadEventCount),@"mouse":@(self.mouseEventCount),@"command_copy":@(self.copyShortcutCount),@"command_paste":@(self.pasteShortcutCount),@"command_control":@(self.controlShortcutCount),@"last_scroll":self.lastScrollMetadata?:@{}},@"host_input_method":@YES,@"copy_paste_shortcuts":@YES,@"trackpad_direction_correction":@(self.machineView.correctTrackpadDirection),@"control_version":@2,@"panel_ready":@(self.controls.panel!=nil),@"lease_live":@(BridgeAllowed()),@"automatic_clipboard_sharing":@(![self.controls.activeMode isEqual:@"off"]),@"clipboard_mode":self.controls.activeMode,@"attachment_version":@(self.controls.attachments?1:0),@"file_copy_version":@(self.controls.fileCopy?1:0),@"clipboard_reconnecting":@(self.controls.handshakeUntil>0 && self.controls.valid),@"wheel_multiplier":@(self.machineView.wheelMultiplier)} fd:fd];}
+    if([op isEqual:@"status"]){[self reply:@{@"state":@(self.vm.state),@"network_devices":@(self.vm.networkDevices.count),@"shared_directories":@(self.vm.directorySharingDevices.count),@"transport":@"Virtio socket -> dedicated IPv4 gateway",@"socket_devices":@(self.vm.socketDevices.count),@"disk_caching_mode":@(self.rootDisk.cachingMode),@"disk_sync_mode":@(self.rootDisk.synchronizationMode),@"proxy_task_running":@(self.listener!=nil),@"memory_gib":@6,@"cpu_count":@4,@"input_version":@7,@"common_command_shortcuts":@YES,@"scroll_position_forwarding":@YES,@"private_input_channel_ready":@(self.guestInputReady),@"separate_input_responder":@(self.window.firstResponder==self.machineView),@"display_is_first_responder":@(self.window.firstResponder==self.machineView.displayView),@"last_input_ack":self.lastInputAck?:@{},@"application_event_router":@([NSApp isKindOfClass:WorkspaceApplication.class]),@"input_events":@{@"scroll":@(self.scrollEventCount),@"trackpad":@(self.trackpadEventCount),@"mouse":@(self.mouseEventCount),@"command_copy":@(self.copyShortcutCount),@"command_paste":@(self.pasteShortcutCount),@"command_control":@(self.controlShortcutCount),@"last_scroll":self.lastScrollMetadata?:@{}},@"host_input_method":@YES,@"copy_paste_shortcuts":@YES,@"trackpad_direction_correction":@(self.machineView.correctTrackpadDirection),@"completion_version":@1,@"completion_enabled":@(self.attention.enabled),@"completion_pending":@(self.attention.pending),@"control_version":@2,@"panel_ready":@(self.controls.panel!=nil),@"lease_live":@(BridgeAllowed()),@"automatic_clipboard_sharing":@(![self.controls.activeMode isEqual:@"off"]),@"clipboard_mode":self.controls.activeMode,@"attachment_version":@(self.controls.attachments?1:0),@"file_copy_version":@(self.controls.fileCopy?1:0),@"clipboard_reconnecting":@(self.controls.handshakeUntil>0 && self.controls.valid),@"wheel_multiplier":@(self.machineView.wheelMultiplier)} fd:fd];}
     else if([op isEqual:@"input-settings"]){
         NSNumber *gain=r[@"wheel_multiplier"],*correct=r[@"trackpad_direction_correction"];
         if((gain&&(![gain isKindOfClass:NSNumber.class]||![@[@1,@2,@4,@8]containsObject:gain]))||
@@ -716,6 +749,9 @@ static void Relay(int a,int b) {
     console.ports[1]=[self port:@"org.workspacevm.clipboard.v2" input:self.controls.tx output:self.controls.rx];
     self.inputPortIn=[NSPipe pipe];self.inputPortOut=[NSPipe pipe];
     console.ports[2]=[self port:@"org.workspacevm.input" input:self.inputPortIn output:self.inputPortOut];
+    self.completionInput=[NSPipe pipe];self.completionOutput=[NSPipe pipe];
+    console.ports[3]=[self port:@"org.workspacevm.completion.v1" input:self.completionInput output:self.completionOutput];
+    [self startCompletionChannel];
     cfg.consoleDevices=@[console];
     [self startInputChannel];
     VZVirtioGraphicsDeviceConfiguration *gfx=[[VZVirtioGraphicsDeviceConfiguration alloc]init];gfx.scanouts=@[[[VZVirtioGraphicsScanoutConfiguration alloc]initWithWidthInPixels:1440 heightInPixels:900]];cfg.graphicsDevices=@[gfx];
@@ -733,6 +769,8 @@ static void Relay(int a,int b) {
     [self installNetworkStatus];
     NSMenu *bar=[NSMenu new];NSMenuItem *menuItem=[NSMenuItem new];[bar addItem:menuItem];NSMenu *appMenu=[NSMenu new];
     NSMenuItem *panel=[appMenu addItemWithTitle:@"Claude 工作环境与权限…" action:@selector(show:) keyEquivalent:@""];panel.target=self.controls;
+    NSMenuItem *completion=[appMenu addItemWithTitle:@"Claude 任务完成时提醒我" action:@selector(toggleCompletion:) keyEquivalent:@""];
+    completion.target=self;completion.state=self.attention.enabled?NSControlStateValueOn:NSControlStateValueOff;
     [appMenu addItem:NSMenuItem.separatorItem];
     NSMenuItem *pause=[appMenu addItemWithTitle:@"暂停 Workspace 联网" action:@selector(changeChannel:) keyEquivalent:@""];pause.tag=1;pause.target=self;
     NSMenuItem *resume=[appMenu addItemWithTitle:@"恢复 Workspace 专用联网" action:@selector(changeChannel:) keyEquivalent:@""];resume.tag=2;resume.target=self;

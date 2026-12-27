@@ -30,6 +30,8 @@ jobs:
           build/test-paste
           xcrun clang -fobjc-arc -fblocks -mmacosx-version-min=15.0 -framework Cocoa -framework Virtualization tests/native-copy.m -o build/test-copy
           build/test-copy
+          xcrun clang -fobjc-arc -fblocks -mmacosx-version-min=15.0 -framework Cocoa tests/native-attention.m -o build/test-attention
+          build/test-attention
       - name: Check memory on a persistent local relay
         run: |
           mkdir -p build/relay/bin

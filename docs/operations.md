@@ -35,6 +35,29 @@ Manager 和 Pause 应用调用相同控制器。Pause 后 VM 不能回退到直�
 
 常用 ⌘ 编辑/浏览器组合键映射为 Linux Ctrl；终端复制/粘贴使用 Ctrl+Shift。⌘Q/H/M 保留 macOS 行为，带 Option/Control 的组合键不统一改写。Mac 中文输入法提交已确认文字，经专用输入通道传入，不借用剪贴板。成对标点附带的光标移动会等文字写入后再执行，使光标落在两个符号中间。应用特有快捷键需单独适配。
 
+## Claude 完成提醒
+
+安装可选组件后，勾选 Mac 虚拟机应用菜单的「Claude 任务完成时提醒我」。切到别的应用继续工作，收到完成信号时 Dock 图标会短暂跳动并显示圆点。切回应用或关闭开关即可清除。五秒内的多个信号合并，窗口程序在前台、无窗口运行、关闭中或旧版锁定时不提醒。系统的 Dock 动画设置可能影响可见效果。
+
+- 本地 Claude Code 使用 [Stop 事件](https://code.claude.com/docs/en/hooks#stop)，覆盖支持此事件的终端和 [Desktop 本地 Code 会话](https://code.claude.com/docs/en/desktop#shared-configuration)。一次提醒表示主会话结束一轮回复，任务结果仍要回到会话查看。中断、API 错误、子代理退出和等待授权不单独触发。其他 Stop 钩子仍可能要求继续工作。
+- 无通知服务的 Openbox 可选装桌面接收器。它在当前会话总线上检查发送进程是否为本发行版 Claude Desktop，只识别已知完成提示，例如 “Claude finished a task”。应用必须实际发出匹配的桌面通知。普通聊天、远程会话、其他语言及关闭通知时可能没有信号。有其他通知服务或可激活的提供方时，接收器直接退出。此简化接收器不提供其他应用的通知展示或按钮。
+- 这是一条本地提示。Guest 中能写该设备的进程也能触发图标，不能凭提醒认定任务成功。Mac 不接收标题、会话标识、项目路径或正文。旧版 VM 缺少该端口时静默跳过，停止提醒不影响 Claude 工作。
+
+### 安装和撤销
+
+正常关机并备份后先升级 Mac 应用。用 `tools/build_panel_upgrade.py` 暂存时，可选文件放在独立的 `completion/` 下，源码对应 `src/guest/completion/`。普通升级和新建 seed 均不会自行安装 Hook。通过受信维护通道将需要的文件装入 Guest。各文件使用 root 归属和 0644 权限，父目录由 root 管理。先核对原路径不存在，遇到同名文件或符号链接停止并复核。
+
+| 文件 | Guest 目标目录 | 用途 |
+| --- | --- | --- |
+| `workspace-completion.py` | `/usr/local/lib/` | 两种模式共用，使用系统 Python 运行 |
+| `80-workspace-completion.rules` | `/etc/udev/rules.d/` | 只允许 browser 写入专用端口 |
+| `80-workspace-completion.json` | `/etc/claude-code/managed-settings.d/` | 可选 Code 模式。需版本支持[独立配置片段](https://code.claude.com/docs/en/managed-settings)，不编辑已有设置 |
+| `workspace-completion.service` | `/etc/systemd/user/` | 可选 Openbox 模式。依赖 python3-gi 和会话总线，仅在专用单用户 VM 内用 `systemctl --global enable workspace-completion.service` 启用 |
+
+安装到已启动的新主机时，在 Guest 内执行 `udevadm control --reload-rules`，只对专用设备执行 `udevadm trigger --action=add --settle /dev/virtio-ports/org.workspacevm.completion.v1`，或下次启动时生效。重新进入桌面会话后检查接收器，Code 配置用新会话验证。Mac 控制状态的 `completion_version`、`completion_enabled` 和 `completion_pending` 分别代表通道版本、提醒开关和待查看标记。
+
+撤销时先关闭应用菜单开关。在 Guest 用户会话停止本次安装的接收器，使用 `systemctl --global disable workspace-completion.service` 取消启用。只删除与安装记录哈希一致的本次新增文件。正常重启后核对设备权限及原配置。若使用固定组件校验清单，安装和撤销时均应配套复核清单。
+
 ## 可选 SSH 签名共享
 
 只选择真正需要暴露给 Guest 的现有 Ed25519 密钥。共享等于允许 Guest 用该身份认证；不会自动复制 `~/.ssh/config`、known_hosts、私钥或跳板机列表。

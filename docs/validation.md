@@ -1,5 +1,11 @@
 # 验收范围与复现清单
 
+## Dock 完成提醒
+
+`tests/native-attention.m` 测试信号格式、静音、前后台、旧锁、连续提醒合并和角标清除，无需启动窗口。按 CI 的方式用 Cocoa 编译并运行。`tests/test_completion.py` 核对 Stop 钩子、伪终端单字节和端口不可用时的行为。Linux 的桌面测试还需 `dbus-run-session`、系统 Python 和 python3-gi，通过独立会话总线验证发送者、完成提示、等待输入和已有通知服务。缺依赖时明确跳过。
+
+实机验收时将 VM 窗口置于后台，在 Guest 以 browser 身份执行一次 `/usr/bin/python3 -IB /usr/local/lib/workspace-completion.py --stop`，检查 `completion_pending`、Dock 提醒和原窗口焦点。切回 VM 检查标记清除。模拟操作只验证通道，真实任务和 Dock 动画需要分别观察。
+
 ## 0.2.0 分项检查
 
 见[面板功能与测试边界](controls.md)。`tests/test_controls.py` 使用临时样本检查权限、回执、撤销、模板事务和清理。Linux 写租约用例只在 Linux 运行。原生合成测试不读写系统剪贴板。真实双端剪贴板、已安装服务、真实节点、物理键鼠及系统升级回退均须在独立测试实例另验。

@@ -1,0 +1,15 @@
+[Unit]
+Description=Workspace Claude completion bell for minimal Openbox desktops
+ConditionUser=browser
+
+[Service]
+ExecStart=/usr/bin/python3 -IB /usr/local/lib/workspace-completion.py --desktop
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX
+Restart=on-failure
+RestartSec=5
+StandardOutput=null
+StandardError=null
+
+[Install]
+WantedBy=default.target

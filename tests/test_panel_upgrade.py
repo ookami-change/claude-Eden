@@ -19,6 +19,7 @@ class Upgrade(unittest.TestCase):
     def test_reject_unsupported_profiles(self):
         for key, val in [('directory', '../tmp'), ('proxy', True), ('gateway', 20191),
                          ('country', 'jp'), ('input', 'workspace.maint'), ('input', '"'),
+                         ('input', 'org.workspacevm.completion.v1'),
                          ('file_receiver', 1), ('extra', 'ignored')]:
             with self.subTest(key=key), self.assertRaises(ValueError):
                 upgrade.validate({**PROFILE, key: val})
