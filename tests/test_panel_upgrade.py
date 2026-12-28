@@ -16,6 +16,20 @@ PROFILE = dict(directory='SampleVM', input='org.example.input', proxy=20191,
 
 
 class Upgrade(unittest.TestCase):
+    def test_startup_file_is_separate_and_never_overwrites(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            upgrade.stage_startup(base)
+            path = base/'startup.json'
+            self.assertEqual(set(base.iterdir()), {path})
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(json.loads(path.read_bytes()),
+                             dict(version=1, generation='initial', ssh=True, clipboard=True))
+            path.write_text('previous')
+            with self.assertRaises(FileExistsError):
+                upgrade.stage_startup(base)
+            self.assertEqual(path.read_text(), 'previous')
+
     def test_reject_unsupported_profiles(self):
         for key, val in [('directory', '../tmp'), ('proxy', True), ('gateway', 20191),
                          ('country', 'jp'), ('input', 'workspace.maint'), ('input', '"'),

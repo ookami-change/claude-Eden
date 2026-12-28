@@ -11,10 +11,11 @@ import tempfile
 import time
 
 BASE = Path.home()/'Library/Application Support/WorkspaceVM'
-DEFAULT = dict(version=1, ssh=False, tasks=[], clipboard='off', cleanup=False, templates=False, extension=False)
+DEFAULT = dict(version=2, ssh=False, clipboard='off')
+LEGACY = dict(version=1, ssh=False, tasks=[], clipboard='off', cleanup=False, templates=False, extension=False)
 MODES = ('off', 'out', 'in', 'both')
-OPERATIONS = frozenset('ssh sign list build status clipboard send receive cleanup disk templates install undo '
-                       'emergency restore login network tools sandbox policy session export maintenance'.split())
+OPERATIONS = frozenset('ssh sign list clipboard send receive emergency restore login network '
+                       'policy session maintenance startup'.split())
 RESULTS = frozenset('ok denied failed started'.split())
 REASONS = frozenset('none policy locked unavailable invalid sensitive stale busy incompatible capability cancelled'.split())
 
@@ -55,13 +56,16 @@ def mutex(name):
 
 def policy():
     data = read(BASE/'permissions.json')
-    require(type(data) is dict and data.keys() == DEFAULT.keys() and
-            all(type(data[k]) is type(v) for k, v in DEFAULT.items()))
-    require(data['version'] == 1 and data['clipboard'] in MODES)
-    tasks = data['tasks']
-    require(len(tasks) <= 32 and all(type(t) is str and re.fullmatch('[a-z][a-z0-9-]{0,39}', t)
-                                    for t in tasks) and len(set(tasks)) == len(tasks))
-    return data
+    require(type(data) is dict and type(data.get('version')) is int)
+    schema = {1: LEGACY, 2: DEFAULT}.get(data['version'])
+    require(schema and data.keys() == schema.keys() and
+            all(type(data[k]) is type(v) for k, v in schema.items()) and data['clipboard'] in MODES)
+    if schema is LEGACY:
+        # Validate the entire old record, then discard every retired permission.
+        tasks = data['tasks']
+        require(len(tasks) <= 32 and all(type(t) is str and re.fullmatch('[a-z][a-z0-9-]{0,39}', t)
+                                        for t in tasks) and len(set(tasks)) == len(tasks))
+    return dict(DEFAULT, ssh=data['ssh'], clipboard=data['clipboard'])
 
 
 def locked():
@@ -93,37 +97,72 @@ def grants():
         require(type(grant) is list and len(grant) == 2 and type(grant[0]) is str
                 and re.fullmatch('[a-f0-9]{32}', grant[0]))
         require(grant[1] in MODES[1:] if key == 'clipboard' else grant[1] is True)
+    state.pop('build', None)  # Accept old records without reviving a removed grant.
     return state
 
 
 def permits(cfg, name, value=True):
     if name == 'clipboard':
         return value in MODES[1:] and cfg[name] in (value, 'both')
-    if name == 'build':
-        return bool(cfg['tasks'])
-    return name == 'ssh' and cfg['ssh']
+    return name == 'ssh' and value is True and cfg['ssh']
 
 
-def token(name, task=None):
+def token(name):
     try:
         cfg = policy()
         key, value = grants()[name]
-        if not locked() and permits(cfg, name, value) and (task is None or task in cfg['tasks']):
+        if not locked() and permits(cfg, name, value):
             return key
     except (OSError, ValueError, KeyError, RecursionError):
         pass
     return None
 
 
-def change(name, value):
+STARTUP = {'ssh': True, 'clipboard': 'both'}
+
+
+def startup():
+    """The local opt-in is separate from permissions and expires on a legacy lock."""
+    disabled = dict.fromkeys(STARTUP, False)
+    if locked():
+        return disabled
+    try:
+        data = read(BASE/'startup.json')
+    except FileNotFoundError:
+        return disabled
+    require(type(data) is dict and data.keys() == {'version', 'generation', *STARTUP}
+            and type(data['version']) is int and data['version'] == 1
+            and type(data['generation']) is str and all(type(data[k]) is bool for k in STARTUP))
+    if data['generation'] != generation():
+        return disabled
+    return {k: data[k] for k in STARTUP}
+
+
+def set_startup(name, enabled):
+    require(name in STARTUP and type(enabled) is bool)
+    with mutex('permissions.lock'):
+        require(not locked(), 'locked')
+        if enabled:
+            require(permits(policy(), name, STARTUP[name]), 'policy')
+        flags = startup()
+        flags[name] = enabled
+        write(BASE/'startup.json', dict(version=1, generation=generation(), **flags))
+
+
+def change(name, value, *, at_startup=False):
     with mutex('permissions.lock'):
         state = grants()
-        require(name in ('ssh', 'build', 'clipboard'))
+        require(name in STARTUP)
+        if at_startup:
+            require(name in STARTUP and type(value) is type(STARTUP[name])
+                    and value == STARTUP[name] and startup()[name], 'stale')
         if value is False or value == 'off':
             state.pop(name, None)
         else:
             require(not locked(), 'locked')
             require(permits(policy(), name, value), 'policy')
+            if at_startup and name in state and state[name][1] == value:
+                return  # Keep any live SSH session and the original grant.
             state[name] = [secrets.token_hex(16), value]
         write(BASE/'grants.json', state)
 

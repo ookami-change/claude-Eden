@@ -19,12 +19,65 @@
 - (void)transmit:(NSDictionary*)message {self.ping=message;}
 @end
 
+@interface StartupFixture: SessionFixture
+@property NSUInteger sshStarts;
+@property NSUInteger clipStarts;
+@end
+@implementation StartupFixture
+- (NSDictionary*)request:(NSArray*)args {
+    if([args.firstObject isEqual:@"startup"]){
+        if([args.lastObject isEqual:@"ssh"])self.sshStarts++;
+        if([args.lastObject isEqual:@"clipboard"])self.clipStarts++;
+    }
+    return @{@"ok":@YES,@"stamp":PolicyStamp()?:@[]};
+}
+@end
+
+static void DrainStartup(StartupFixture *panel) {
+    dispatch_sync(panel.actions,^{});
+    [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.08]];
+    assert(!panel.pendingStartup);
+}
+
+static void StartupTests(void) {
+    StartupFixture *panel=[StartupFixture new];
+    [panel armStartup];[panel startSharing];
+    assert(!panel.pendingStartup && !panel.session);
+    assert([@"{}" writeToFile:BaseFile(@"startup.json") atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
+    [panel armStartup];[panel startSharing];[panel startSharing];
+    assert(panel.pendingStartup==2);
+    [panel run:@[@"sharing"]];[panel run:@[@"ssh",@"off"]];
+    DrainStartup(panel);
+    assert(panel.sshStarts==1 && panel.clipStarts==1 && panel.handshakeUntil>0);
+    assert([panel.activeMode isEqual:@"off"]);
+    [panel tick];
+    assert([panel.ping[@"mode"]isEqual:@"both"] && !panel.ping[@"data"]);
+    [panel receive:@{@"v":@2,@"id":panel.session,@"ready":@YES,@"fileCopy":@1,@"attachments":@1}];
+    assert([panel.activeMode isEqual:@"both"] && panel.fileCopy && panel.attachments && panel.change==81);
+    [panel run:@[@"clipboard",@"off"]];[panel startSharing];DrainStartup(panel);
+    assert(!panel.session && panel.clipStarts==1 && panel.sshStarts==1);
+
+    panel=[StartupFixture new];[panel armStartup];
+    [panel run:@[@"ssh",@"off"]];[panel startSharing];[panel run:@[@"clipboard",@"off"]];
+    DrainStartup(panel);
+    assert(!panel.session && !panel.sshStarts && panel.clipStarts==1);
+    panel=[StartupFixture new];[panel armStartup];
+    [panel run:@[@"clipboard",@"off"]];[panel startSharing];DrainStartup(panel);
+    assert(!panel.session && panel.sshStarts==1 && !panel.clipStarts);
+    panel=[StartupFixture new];[panel armStartup];
+    assert([@"changed" writeToFile:BaseFile(@"generation.json") atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
+    [panel startSharing];DrainStartup(panel);
+    assert(!panel.session && !panel.clipStarts && !panel.sshStarts);
+    puts("Startup runs once. Manual choices, revocation and skipped clipboard backlog verified.");
+}
+
 static void SessionTests(NSURL *folder) {
     rootPath=[folder.path stringByAppendingPathComponent:@"isolated-vm"];
     NSString *policy=BaseFile(@"permissions.json"),*grants=BaseFile(@"grants.json");
     assert([@"{}" writeToFile:policy atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
     assert([@"{\"clipboard\":[\"example\",\"both\"]}" writeToFile:grants atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
     assert(!chmod(policy.fileSystemRepresentation,0600) && !chmod(grants.fileSystemRepresentation,0600));
+    StartupTests();
     SessionFixture *session=[SessionFixture new];
     session.stamp=PolicyStamp();session.epoch=IntegrationEpoch();
     session.mode=@"both";session.session=NSUUID.UUID.UUIDString;

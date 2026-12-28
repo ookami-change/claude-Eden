@@ -38,10 +38,6 @@ def main():
         installed = (BASE if path.name == 'controller.py' else ROOT) / path.name
         if not installed.is_file() or installed.read_bytes() != path.read_bytes():
             mismatches.append(path.name)
-    probes = ['worker.py', 'snapshot.py', 'probe.py', 'offline.sb']
-    for name in probes:
-        if (ROOT/name).read_bytes() != (REPO/'src/builder'/name).read_bytes():
-            mismatches.append(name)
     if runtime.get('control_version') != 2:
         mismatches.append('native control')
     if mismatches:
@@ -86,7 +82,6 @@ def main():
     if report['technical_passed']:
         paths = [BASE / name for name in ['controller.py', 'node.local.json', 'core.sb', 'gateway.sb', 'runtime/config.json', 'bin/mihomo', 'ssh-access.json']]
         paths += [ROOT / p.name for p in (REPO / 'src/host').glob('*.py') if p.name != 'controller.py']
-        paths += [ROOT/name for name in probes]
         paths += [manager.APP / 'Contents/MacOS/workspace-vm', manager.APP / 'Contents/Info.plist', ROOT / 'latest-check.json']
         candidate = {'passed': True, 'scope': 'Technical network baseline and pause/recovery; accounts remain separate',
                      'checked_at_epoch': report['checked_at_epoch'],

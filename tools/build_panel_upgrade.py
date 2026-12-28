@@ -59,7 +59,16 @@ def render(path, profile):
     return source
 
 
-def stage(profile, installed, output):
+def stage_startup(root):
+    """Prepare an opt-in for unrevoked installations. Never edit the installed settings."""
+    target = root/'startup.json'
+    with target.open('x') as settings:
+        os.fchmod(settings.fileno(), 0o600)
+        json.dump(dict(version=1, generation='initial', ssh=True, clipboard=True), settings)
+        settings.write('\n')
+
+
+def stage(profile, installed, output, *, startup_sharing=False):
     validate(profile)
     if output.exists() or installed.is_symlink() or not (installed/BINARY).is_file():
         raise ValueError('Expected a signed VM app and a new destination')
@@ -68,21 +77,21 @@ def stage(profile, installed, output):
     info = plistlib.loads((installed/plist).read_bytes())
     if info['CFBundleExecutable'] != BINARY.name or info['NSPrincipalClass'] != 'WorkspaceApplication':
         raise ValueError('Incompatible app')
-    info['CFBundleVersion'] = str(max(14, int(info['CFBundleVersion'])+1))
-    info['CFBundleShortVersionString'] = '1.8.0'
+    info['CFBundleVersion'] = str(max(15, int(info['CFBundleVersion'])+1))
+    info['CFBundleShortVersionString'] = '1.9.0'
     with tempfile.TemporaryDirectory(dir=output.parent) as folder:
         temp = Path(folder)
         root = temp/'stage'
         host, guest = root/'host', root/'guest'
         host.mkdir(parents=True)
         guest.mkdir()
+        if startup_sharing:
+            stage_startup(root)
         for name in ('access.py', 'dashboard.py', 'mac_login.py', 'vm-ipv4-proxy.py',
                      'workspace-ssh-agent.py', 'workspace-ssh-filter.py'):
             (host/name).write_text(render('host/'+name, profile))
-        for name in ('offline.sb', 'snapshot.py', 'worker.py', 'probe.py'):
-            shutil.copyfile(REPO/'src/builder'/name, host/name)
         for name in ('workspace-console-maintenance.py', 'workspace-ssh-guest.py',
-                     'workspace-clipboard.py', 'workspace-care.py', 'workspace-guest-check.py'):
+                     'workspace-clipboard.py', 'workspace-guest-check.py'):
             target = 'workspace-panel-check.py' if name == 'workspace-guest-check.py' else name
             (guest/target).write_text(render('guest/'+name, profile))
         # Optional pairing material stays outside the normal Guest upgrade set.
@@ -119,5 +128,7 @@ if __name__ == '__main__':
     parser.add_argument('profile', type=Path)
     parser.add_argument('installed', type=Path)
     parser.add_argument('output', type=Path)
+    parser.add_argument('--startup-sharing', action='store_true',
+                        help='Stage opt-in SSH and bidirectional clipboard startup settings separately')
     args = parser.parse_args()
-    stage(json.loads(args.profile.read_bytes()), args.installed, args.output)
+    stage(json.loads(args.profile.read_bytes()), args.installed, args.output, startup_sharing=args.startup_sharing)

@@ -63,6 +63,12 @@ static NSArray *PolicyStamp(void) {
 @property(strong) NSTextView *report;
 @property(strong) NSTextField *status;
 @property(strong) NSButton *unlock;
+@property(strong) NSDictionary<NSString*,NSButton*> *startupButtons;
+@property(copy) NSData *startupEpoch;
+@property NSUInteger pendingStartup;
+@property BOOL manualSSH;
+@property NSUInteger clipboardAction;
+@property NSUInteger snapshotNumber;
 @property(weak) NSWindow *guestWindow;
 @property NSUInteger messageNumber;
 @property(strong) NSPipe *tx;
@@ -83,6 +89,8 @@ static NSArray *PolicyStamp(void) {
 @property(strong) dispatch_queue_t fileQueue;
 @property(strong) WorkspacePaste *paste;
 - (void)tick;
+- (void)refreshSharing;
+- (void)run:(NSArray*)args;
 - (void)finishPaste:(BOOL)success;
 @property NSUInteger sequence;
 @property(strong) dispatch_queue_t actions;
@@ -162,7 +170,7 @@ static NSArray *PolicyStamp(void) {
     return (self.readyUntil>0 && self.readyUntil<=now) || (self.handshakeUntil>0 && self.handshakeUntil<=now);
 }
 - (void)handshake {
-    // Keep only the operator's current in-memory grant. Never reuse old data or acknowledgements.
+    // Reconnect only the current grant. Never reuse old data or acknowledgements.
     self.incoming=nil;self.fileCopy=NO;self.attachments=NO;
     self.readyUntil=0;
     self.session=NSUUID.UUID.UUIDString;
@@ -306,6 +314,7 @@ static NSArray *PolicyStamp(void) {
             self.change=self.clipboardRevision;
             self.handshakeUntil=0;
             self.status.stringValue=self.fileCopy && self.attachments?@"剪贴板已连接 · 文件可双向复制":@"剪贴板已连接 · 请检查组件版本";
+            if(self.panel.visible)[self refreshSharing];
         }
         self.readyUntil=NSProcessInfo.processInfo.systemUptime+5;return;
     }
@@ -349,88 +358,139 @@ static NSArray *PolicyStamp(void) {
     NSTimer *heartbeat=[NSTimer timerWithTimeInterval:.35 repeats:YES block:^(__unused NSTimer *timer){[weakPanel tick];}];
     [NSRunLoop.mainRunLoop addTimer:heartbeat forMode:NSRunLoopCommonModes];
 }
-- (void)run:(NSArray*)args {
-    NSString *action=args.firstObject;
-    if([action isEqual:@"clipboard"])[self disable];
-    NSUInteger seq=++self.sequence;
-    self.status.stringValue=@"处理中…";
-    NSData *epoch=IntegrationEpoch();
+- (NSDictionary*)request:(NSArray*)args {return RunPanel(args);}
+- (void)armStartup {
+    if(!IntegrationsLocked() && [NSFileManager.defaultManager fileExistsAtPath:BaseFile(@"startup.json")])
+        self.startupEpoch=IntegrationEpoch();
+}
+- (void)startSharing {
+    // The first clock acknowledgement proves the maintenance channel is up.
+    // Further clock syncs, wake and network resume must not repeat a startup grant.
+    NSData *epoch=self.startupEpoch;
+    self.startupEpoch=nil;
+    if(!epoch || IntegrationsLocked() || ![epoch isEqual:IntegrationEpoch()])return;
+    if(!self.manualSSH)[self run:@[@"startup",@"ssh"]];
+    if(!self.clipboardAction)[self run:@[@"startup",@"clipboard"]];
+}
+- (void)refreshSharing {
+    NSUInteger number=++self.snapshotNumber;
     dispatch_async(self.actions,^{
-        if(![epoch isEqual:IntegrationEpoch()])return;
-        NSDictionary *reply=RunPanel(args);
+        NSDictionary *reply=[self request:@[@"sharing"]];
         dispatch_async(dispatch_get_main_queue(),^{
-            if(seq!=self.sequence)return;
-            BOOL success=[reply[@"ok"]isEqual:@YES];
-            self.unlock.hidden=!IntegrationsLocked();
-            self.report.string=reply[@"text"]?:@"无法执行，请检查本机组件";
-            [self.report scrollRangeToVisible:NSMakeRange(0,0)];
-            self.status.stringValue=success?@"已完成":@"未完成";
-            if(success && [action isEqual:@"clipboard"] && ![args.lastObject isEqual:@"off"]){
-                self.epoch=epoch;
-                self.stamp=reply[@"stamp"];
-                if(!self.valid){[self disable];self.status.stringValue=@"授权已失效";return;}
-                self.mode=args.lastObject;[self handshake];
-                self.status.stringValue=@"等待剪贴板 v2 握手";
-            }
-            if(success && reply[@"confirm"]){
-                NSAlert *alert=[NSAlert new];alert.messageText=@"删除这些 Guest 安装包？";
-                alert.informativeText=[self.report.string stringByAppendingString:@"\n仅清理预览清单。删除不可撤销。"];
-                [alert addButtonWithTitle:@"取消"];[alert addButtonWithTitle:@"确认清理"];
-                [alert beginSheetModalForWindow:self.panel completionHandler:^(NSModalResponse response){
-                    if(response==NSAlertSecondButtonReturn && seq==self.sequence)[self run:@[@"cleanup",reply[@"confirm"]]];
-                }];
+            if(number!=self.snapshotNumber)return;
+            BOOL locked=IntegrationsLocked();
+            self.unlock.hidden=!locked;
+            self.report.string=reply[@"text"]?:@"无法读取共享状态";
+            NSDictionary *flags=reply[@"startup"];
+            for(NSString *key in self.startupButtons){
+                NSButton *box=self.startupButtons[key];
+                BOOL valid=[flags isKindOfClass:NSDictionary.class] && [flags[key]isKindOfClass:NSNumber.class];
+                box.enabled=valid && !locked;
+                box.state=valid && [flags[key]boolValue]?NSControlStateValueOn:NSControlStateValueOff;
             }
         });
     });
 }
+- (void)run:(NSArray*)args {
+    NSString *action=args.firstObject;
+    if([action isEqual:@"sharing"]){[self refreshSharing];return;}
+    BOOL automatic=[action isEqual:@"startup"];
+    BOOL clipboard=[(automatic?args.lastObject:action)isEqual:@"clipboard"];
+    if(automatic)self.pendingStartup++;
+    else {
+        if([action isEqual:@"ssh"])self.manualSSH=YES;
+        if(clipboard){self.clipboardAction++;[self disable];}
+        self.sequence++;
+        self.status.stringValue=@"处理中…";
+    }
+    NSUInteger seq=self.sequence, clipAction=self.clipboardAction;
+    NSData *epoch=IntegrationEpoch();
+    dispatch_async(self.actions,^{
+        NSDictionary *reply=[epoch isEqual:IntegrationEpoch()]?[self request:args]:nil;
+        dispatch_async(dispatch_get_main_queue(),^{
+            if(automatic)self.pendingStartup--;
+            BOOL ok=[reply[@"ok"]isEqual:@YES];
+            BOOL start=clipboard && ![args.lastObject isEqual:@"off"] && ![reply[@"skipped"]boolValue];
+            // An unrelated refresh or SSH click cannot swallow a successful clipboard grant.
+            // A later clipboard decision, revocation or lock always takes precedence.
+            if(ok && start && clipAction==self.clipboardAction){
+                self.epoch=epoch;
+                self.stamp=reply[@"stamp"];
+                if(self.valid && [self.stamp.lastObject isKindOfClass:NSArray.class] &&
+                   [[self.stamp.lastObject lastObject] isEqual:@"both"]){
+                    self.mode=@"both";
+                    [self handshake];
+                }else{
+                    [self disable];
+                    ok=NO;
+                }
+            }
+            if(!automatic && seq==self.sequence){
+                self.status.stringValue=ok?(start?@"等待剪贴板连接":@"已完成"):@"未完成";
+                if(!ok){
+                    ++self.snapshotNumber;
+                    self.report.string=reply[@"text"]?:@"授权已变化，请刷新状态";
+                    self.unlock.hidden=!IntegrationsLocked();
+                    if(![action isEqual:@"autostart"])return;
+                }
+            }
+            if(self.panel.visible && !self.pendingStartup)[self refreshSharing];
+        });
+    });
+}
 - (void)choose:(NSButton*)sender {
-    [self run:[sender.identifier componentsSeparatedByString:@" "]];
+    NSArray *args=[sender.identifier componentsSeparatedByString:@" "];
+    if([args.firstObject isEqual:@"autostart"]){
+        NSString *value=sender.state==NSControlStateValueOn?@"on":@"off";
+        sender.enabled=NO;
+        [self run:@[@"autostart",[NSString stringWithFormat:@"%@-%@",args.lastObject,value]]];
+    }else [self run:args];
 }
 - (void)preparePanel {
-    if(!self.panel){
-        self.panel=[[NSPanel alloc]initWithContentRect:NSMakeRect(0,0,710,568)
-            styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable backing:NSBackingStoreBuffered defer:NO];
-        self.panel.title=@"Claude 工作环境  ·  健康与宿主机权限";
-        self.panel.releasedWhenClosed=NO;[self.panel center];
-        NSView *view=self.panel.contentView;
-        NSArray *rows=@[
-            @[@"环境检查",@"刷新概览|health",@"网络自检|network",@"沙箱自检|sandbox",@"工具链|tools",@"审计|audit"],
-            @[@"宿主机权限",@"开启 SSH|ssh on",@"关闭 SSH|ssh off",@"开启构建|build on",@"关闭构建|build off",@"校验配置|policy"],
-            @[@"剪贴板",@"开启双向共享|clipboard both",@"关闭共享|clipboard off"],
-            @[@"Guest 磁盘",@"分类占用|disk",@"预览清理…|packages"],
-            @[@"Claude 模板",@"预览内容|preview",@"安装模板|install",@"撤销安装|undo"]];
-        CGFloat y=520;
-        for(NSArray *row in rows){
-            NSTextField *title=[NSTextField labelWithString:row[0]];title.frame=NSMakeRect(22,y+5,100,20);
-            title.font=[NSFont boldSystemFontOfSize:13];[view addSubview:title];
-            CGFloat x=127;
-            for(NSUInteger i=1;i<row.count;i++){
-                NSArray *pair=[row[i] componentsSeparatedByString:@"|"];
-                NSButton *button=[NSButton buttonWithTitle:pair[0] target:self action:@selector(choose:)];
-                button.identifier=pair[1];[button sizeToFit];
-                [button setFrameOrigin:NSMakePoint(x,y)];x+=button.frame.size.width+3;[view addSubview:button];
-            }
-            y-=36;
+    if(self.panel)return;
+    self.panel=[[NSPanel alloc]initWithContentRect:NSMakeRect(0,0,486,252)
+        styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable backing:NSBackingStoreBuffered defer:NO];
+    self.panel.title=@"SSH 与双向剪贴板";
+    self.panel.releasedWhenClosed=NO;[self.panel center];
+    NSView *view=self.panel.contentView;
+    NSMutableDictionary *boxes=[NSMutableDictionary dictionary];
+    NSArray *rows=@[
+        @[@"SSH",@"ssh",@"开启 SSH",@"on",@"关闭 SSH"],
+        @[@"剪贴板",@"clipboard",@"开启双向共享",@"both",@"关闭共享"]];
+    CGFloat y=202;
+    for(NSArray *row in rows){
+        NSTextField *title=[NSTextField labelWithString:row[0]];
+        title.frame=NSMakeRect(22,y+5,68,20);
+        title.font=[NSFont boldSystemFontOfSize:14];[view addSubview:title];
+        for(NSUInteger i=0;i<2;i++){
+            NSButton *button=[NSButton buttonWithTitle:(i?row[4]:row[2]) target:self action:@selector(choose:)];
+            button.identifier=[NSString stringWithFormat:@"%@ %@",row[1],i?@"off":row[3]];
+            button.frame=NSMakeRect(91+116*i,y,114,32);[view addSubview:button];
         }
-        self.unlock=[NSButton buttonWithTitle:@"解除旧版锁定" target:self action:@selector(choose:)];
-        self.unlock.identifier=@"restore";self.unlock.hidden=YES;
-        [self.unlock sizeToFit];[self.unlock setFrameOrigin:NSMakePoint(555,520)];
-        [view addSubview:self.unlock];
-        NSTextField *note=[NSTextField labelWithString:@"复制文件用 ⌘C，切到另一端按 ⌘V 粘贴。"];
-        note.textColor=NSColor.secondaryLabelColor;note.frame=NSMakeRect(22,344,342,20);[view addSubview:note];
-        self.status=[NSTextField labelWithString:@""];self.status.frame=NSMakeRect(368,344,317,20);
-        self.status.alignment=NSTextAlignmentRight;[view addSubview:self.status];
-        NSScrollView *scroll=[[NSScrollView alloc]initWithFrame:NSMakeRect(22,22,666,314)];
-        scroll.hasVerticalScroller=YES;scroll.borderType=NSBezelBorder;
-        self.report=[[NSTextView alloc]initWithFrame:scroll.contentView.bounds];self.report.editable=NO;
-        self.report.textContainerInset=NSMakeSize(12,10);self.report.font=[NSFont systemFontOfSize:14];
-        self.report.verticallyResizable=YES;self.report.autoresizingMask=NSViewWidthSizable;
-        scroll.documentView=self.report;[view addSubview:scroll];
+        NSButton *box=[NSButton checkboxWithTitle:@"启动时开启" target:self action:@selector(choose:)];
+        box.identifier=[@"autostart " stringByAppendingString:row[1]];
+        box.enabled=NO;box.frame=NSMakeRect(349,y+5,118,22);
+        boxes[row[1]]=box;[view addSubview:box];
+        y-=40;
     }
+    self.startupButtons=boxes;
+    NSTextField *note=[NSTextField labelWithString:@"取消勾选不会撤销已有授权。要立即停用，请点关闭。"];
+    note.textColor=NSColor.secondaryLabelColor;note.frame=NSMakeRect(22,130,444,22);[view addSubview:note];
+    self.report=[[NSTextView alloc]initWithFrame:NSMakeRect(22,56,442,68)];
+    self.report.editable=NO;self.report.drawsBackground=NO;
+    self.report.textContainerInset=NSMakeSize(0,4);self.report.font=[NSFont systemFontOfSize:13];
+    [view addSubview:self.report];
+    NSButton *refresh=[NSButton buttonWithTitle:@"刷新状态" target:self action:@selector(choose:)];
+    refresh.identifier=@"sharing";refresh.frame=NSMakeRect(17,14,94,32);[view addSubview:refresh];
+    self.unlock=[NSButton buttonWithTitle:@"解除旧版锁定" target:self action:@selector(choose:)];
+    self.unlock.identifier=@"restore";self.unlock.hidden=YES;
+    self.unlock.frame=NSMakeRect(115,14,126,32);[view addSubview:self.unlock];
+    self.status=[NSTextField labelWithString:@""];self.status.frame=NSMakeRect(242,19,222,20);
+    self.status.alignment=NSTextAlignmentRight;[view addSubview:self.status];
 }
 - (void)show:(id)sender {
     [self preparePanel];
     self.unlock.hidden=!IntegrationsLocked();
-    [self.panel makeKeyAndOrderFront:nil];[self run:@[@"health"]];
+    [self.panel makeKeyAndOrderFront:nil];[self refreshSharing];
 }
 @end

@@ -32,21 +32,16 @@ flowchart LR
 
 | 通道 | 用途 | 权限 |
 | --- | --- | --- |
-| `workspace.maint` | 时钟同步、安装、检查和可选构建帧轮询，请求与回复按编号对应 | 宿主机当前 UID → Guest root；属于可信管理面 |
+| `workspace.maint` | 时钟同步、版本协商、安装和检查，请求与回复按编号对应 | 宿主机当前 UID → Guest root；属于可信管理面 |
 | `org.workspacevm.input` | 中文提交、快捷键、高精度滚动 | 打开设备后降到 browser，保留受限文件描述符 |
 | `org.workspacevm.completion.v1` | [Claude 完成提醒](operations.md#claude-完成提醒) | Guest 可选组件只写固定字节 D。宿主机只处理本应用的 Dock 提醒，不解析参数，不回传数据。与剪贴板、出口和 SSH 独立 |
 | `org.workspacevm.clipboard.v2` | 双向文字、PNG 和按键触发的普通文件复制 | 默认关闭。打开设备后降权，校验会话、批次和大小。文件用一次性编号、分块和整批摘要，只传文件名和数据 |
 | SSH capability | 列出选定公钥、请求签名 | 必须持有随机 capability；拒绝修改 agent、未知密钥和 provider 扩展 |
 | [可选 Mac 账号登录](operations.md#mac-login) | 以当前 Mac 用户执行命令 | 单独公钥配对、SSH 开关、有效租约、同一 VM 网关进程。使用已建立连接上的系统 sshd，默认关闭 |
-| 独立构建 SSH | 虚拟机请求固定构建任务或查状态，使用单独的密钥对 | Mac 主动轮询，Guest 普通用户负责传输，Mac 沙箱只接受指定操作 |
 
-暂停网络后维护、基础输入与独立构建可继续使用，依赖网关的 SSH 签名和 Mac 登录断开。自动剪贴板、SSH 签名与[宿主机离线构建](offline-builder.md)分别控制。构建端点不占用网络出口的 Virtio socket，不向 Guest 提供维护控制套接字。
+暂停专用网络时，依赖网关的 SSH 签名和 Mac 登录断开。维护、输入、已开启的剪贴板和 Dock 提醒均使用独立串口。
 
-宿主机权限由[独立权限文件、运行授权和持久锁](controls.md)共同决定。维护通道在执行前协商 v2，命令仍由受信宿主机提供。面板用固定操作调用 Guest。宿主机不执行 Guest 指定的程序。
-
-## 只读查看 Guest 家目录
-
-宿主机可以单独运行 `vm-home-export.py`。它通过已有的管理套接字向 Guest 逐个读取 `/home/browser` 下的路径，再在 `127.0.0.1:18793` 提供只读 WebDAV。挂载地址带一次性 token。Guest 不增加共享目录，也看不到宿主机文件。写请求直接拒绝。
+[启动设置](controls.md)与运行授权分开保存。普通窗口首次收到校时确认时，宿主机通过 v2 握手核对组件。启动授权在写入前复核权限文件和旧锁代次。手动关闭优先，重复校时不会重新授权。剪贴板重连只沿用当前有效授权。
 
 ## 可选的 UDP over TCP
 

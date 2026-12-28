@@ -120,7 +120,7 @@ def main():
     info = {'CFBundleDisplayName': 'Workspace VM', 'CFBundleName': 'Workspace VM',
             'CFBundleIdentifier': 'org.workspacevm.browser', 'CFBundleExecutable': 'workspace-vm',
             'CFBundleIconFile': 'AppIcon', 'CFBundlePackageType': 'APPL',
-            'CFBundleShortVersionString': '0.4.0', 'CFBundleVersion': '6',
+            'CFBundleShortVersionString': '0.5.0', 'CFBundleVersion': '7',
             'LSMinimumSystemVersion': '15.0', 'NSPrincipalClass': 'WorkspaceApplication', 'NSHighResolutionCapable': True}
     (app / 'Contents/Info.plist').write_bytes(plistlib.dumps(info))
     subprocess.run(['codesign', '--force', '--sign', '-', '--entitlements', str(REPO / 'src/macos/entitlements.plist'), str(app)], check=True)

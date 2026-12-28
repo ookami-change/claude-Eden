@@ -46,6 +46,10 @@ def main():
     args = parser.parse_args()
     command = ['git', 'ls-files', '-z'] if args.index else ['git', 'ls-files', '--cached', '--others', '--exclude-standard', '-z']
     paths = sorted(set(x for x in subprocess.check_output(command, cwd=ROOT).decode().split('\0') if x))
+    if not args.index:
+        # A pending module deletion is still in the index, but has no working-tree bytes.
+        deleted = set(subprocess.check_output(['git', 'ls-files', '--deleted', '-z'], cwd=ROOT).decode().split('\0'))
+        paths = [name for name in paths if name not in deleted]
     findings = []
     for name in paths:
         p = ROOT / name

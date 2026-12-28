@@ -21,7 +21,7 @@ Manager 和 Pause 应用调用相同控制器。Pause 后 VM 不能回退到直�
 
 ## 输入与剪贴板
 
-在[权限文件](controls.md)将 `clipboard` 设为 `both`，再从「输入 → 双向剪贴板…」点「开启双向共享」。默认关闭，重启应用后需重新开启。文字和图片自动共享，单项最多 4 MiB。新版双端不筛查正文，复制凭据前请先关闭共享。
+在[权限文件](controls.md)将 `clipboard` 设为 `both`，再从「输入 → 双向剪贴板…」点「开启双向共享」。勾选这一行的「启动时开启」后，下次正常启动会自动连接。文字和图片自动共享，单项最多 4 MiB。新版双端不筛查正文，复制凭据前请先关闭共享。
 
 ### 把图片和文件贴到对话框
 
@@ -83,16 +83,6 @@ python3 "$HOME/Library/Application Support/WorkspaceVM/isolated-vm/workspace-ssh
 
 Guest SSH 配置指定受限 agent 与专用代理，默认 `ForwardAgent no`。首次 SSH 主机指纹必须从可信渠道核对。第三方程序需要 agent 时，在 Guest 自行设置 `SSH_AUTH_SOCK=/run/workspace-ssh/agent.sock`。SSH 开关与外网暂停是不同开关，两者都要满足才能正常使用。
 
-## 只读查看 Guest 家目录
-
-在虚拟机已经运行、管理套接字可用时，于安装目录执行。默认挂到 `~/Library/Application Support/WorkspaceVM/guest-home`，只读。
-
-```sh
-python3 "$HOME/Library/Application Support/WorkspaceVM/isolated-vm/vm-home-export.py"
-```
-
-这不会给 Guest 增加共享目录。停止该进程后，宿主机上的只读视图随之断开。
-
 ## 经 TCP 到达固定节点
 
 `udp_tcp_bridge.py` 只做数据报搬运。服务端参数是操作者自己的转发地址和唯一的节点地址；客户端把本地 UDP 端口接到该 TCP。不要把真实节点、跳板或证书写进仓库。专用内核的节点配置仍只有一条，证书校验保持打开。
@@ -144,9 +134,9 @@ python3 -B -c "from tools.guest import put; put('src/guest/workspace-console-mai
 <a id="mac-login"></a>
 ## 可选的 Mac 账号登录
 
-默认没有配对。**仅适用于完全信任的虚拟机。** [安全说明](../SECURITY.md)列出对文件、凭据和隔离的影响。只需固定构建时，优先采用[受信快照](offline-builder.md)。登录与「开启构建」无关。
+默认没有配对。**仅适用于完全信任的虚拟机。** [安全说明](../SECURITY.md)列出对文件、凭据和隔离的影响。
 
 1. 先安装、核验同版宿主机组件和 v2 Guest，配置 SSH 签名桥，确认专用出口及网络隔离正常。检查两个系统自带的 OpenSSH。使用对应安装端口的 `src/guest/workspace-mac.py`，经受信维护通道放到 Guest 的 `/usr/local/bin/workspace-mac`，由 root 持有，模式 0755。兼容版暂存工具在输出顶层提供匹配的 `workspace-mac`，不会自动安装。
 2. 在 Mac 的已核验版本目录运行 `/usr/bin/python3 -IB tools/pair_mac_login.py --allow-current-user`。非默认布局须额外指定经核实的 `--runtime`。只交换公钥。既有配对不会被替换。失败后先检查两端目录，再决定是否归档或重新配对。
-3. Mac 面板中开启 SSH。在 Guest 运行 `workspace-mac 'pwd'`，也可用 `ssh -F /home/browser/.local/share/workspace-mac/config workspace-mac 'pwd'`。必须提供非交互式命令。客户端禁用个人代理与端口转发，固定服务器公钥。Mac 在专用网关的已连接套接字上调用系统 OpenSSH，禁用密码、管理员登录、TTY 和转发。不会开启系统远程登录或新增 SSH 监听。网关保持网络沙箱，仅把已认证连接经私有 Unix 套接字交给同版专用 SSH 服务。该服务核对网关进程、回环端口、授权和租约，系统 sshd 独立执行预认证沙箱。登录命令可使用 Mac 账号的网络和文件，环境和可用路径可能与桌面终端不同。登录审计记录连接和撤权，不记录完整命令和输出。
-4. 「关闭 SSH」同时停用登录与签名。紧急关闭会撤销当前授权。恢复后仍需主动开启 SSH，VM 网络暂停时登录不可用。单独取消账号配对许可用 `/usr/bin/python3 -IB tools/pair_mac_login.py --revoke`，保留两端配对文件以供复核。撤销后重新开启 SSH 不会恢复登录。两端目录为 Mac 私有安装目录下的 `mac-login` 和 Guest 的 `~/.local/share/workspace-mac`。
+3. 从应用菜单打开「SSH 与双向剪贴板…」并开启 SSH。要随虚拟机启动，请勾选 SSH 行的「启动时开启」。在 Guest 运行 `workspace-mac 'pwd'`，也可用 `ssh -F /home/browser/.local/share/workspace-mac/config workspace-mac 'pwd'`。必须提供非交互式命令。客户端禁用个人代理与端口转发，固定服务器公钥。Mac 在专用网关的已连接套接字上调用系统 OpenSSH，禁用密码、管理员登录、TTY 和转发。不会开启系统远程登录或新增 SSH 监听。网关保持网络沙箱，仅把已认证连接经私有 Unix 套接字交给同版专用 SSH 服务。该服务核对网关进程、回环端口、授权和租约，系统 sshd 独立执行预认证沙箱。登录命令可使用 Mac 账号的网络和文件，环境和可用路径可能与桌面终端不同。登录审计记录连接和撤权，不记录完整命令和输出。
+4. 「关闭 SSH」同时停用登录与签名。要持续停用，请同时取消该行的「启动时开启」。VM 网络暂停时登录不可用。单独取消账号配对许可用 `/usr/bin/python3 -IB tools/pair_mac_login.py --revoke`，保留两端配对文件以供复核。撤销后重新开启 SSH 不会恢复登录。两端目录为 Mac 私有安装目录下的 `mac-login` 和 Guest 的 `~/.local/share/workspace-mac`。

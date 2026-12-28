@@ -23,11 +23,11 @@ int main(void) {
             assert(NSContainsRect(panel.contentView.bounds,button.frame));
             [actions addObject:button.identifier];
         }
-        assert(actions.count==18 && [actions containsObject:@"health"] &&
-               ![actions containsObject:@"emergency"] && [actions containsObject:@"restore"]);
-        assert([actions containsObject:@"clipboard both"] && [actions containsObject:@"clipboard off"]);
-        assert(![actions containsObject:@"clipboard in"] && ![actions containsObject:@"clipboard out"]);
+        NSSet *expected=[NSSet setWithArray:@[@"ssh on",@"ssh off",@"clipboard both",@"clipboard off",
+             @"autostart ssh",@"autostart clipboard",@"sharing",@"restore"]];
+        assert([actions isEqual:expected]);
+        assert(controls.startupButtons.count==2 && !controls.startupButtons[@"ssh"].enabled);
         assert(controls.unlock.hidden);
-        puts("Verified simplified sharing controls and legacy unlock in hidden panel");
+        puts("Verified two sharing rows, startup choices, status refresh and legacy unlock");
     }
 }

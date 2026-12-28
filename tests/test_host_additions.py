@@ -12,9 +12,8 @@ from test_boundaries import load, scan_text
 
 class HostAdditionTests(unittest.TestCase):
     def test_new_sources_have_no_personal_paths(self):
-        for name in ('src/host/vm-home-export.py', 'src/host/udp_tcp_bridge.py'):
-            findings = scan_text(name, (ROOT / name).read_bytes())
-            self.assertEqual(findings, [], name)
+        name = 'src/host/udp_tcp_bridge.py'
+        self.assertEqual(scan_text(name, (ROOT/name).read_bytes()), [])
 
     def test_udp_over_tcp_roundtrip(self):
         bridge = load('src/host/udp_tcp_bridge.py', 'udp_tcp_bridge_test')

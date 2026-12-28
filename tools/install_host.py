@@ -46,9 +46,6 @@ def main():
     with (BASE/'permissions.json').open('xb') as config:
         (BASE/'permissions.json').chmod(0o600)
         config.write((REPO/'examples/permissions.example.json').read_bytes())
-    # Ship only the independent probe, never install a builder service here.
-    for name in ('worker.py', 'snapshot.py', 'probe.py', 'offline.sb'):
-        shutil.copyfile(REPO/'src/builder'/name, root/name)
     for name, action in [('Workspace Manager', None), ('Workspace Pause', 'pause')]:
         command = 'set rootPath to (POSIX path of (path to home folder)) & "Library/Application Support/WorkspaceVM/isolated-vm/vm-manager.py"\n'
         if action:

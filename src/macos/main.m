@@ -566,7 +566,7 @@ static void Relay(int a,int b) {
     NSDictionary *r=[NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
     if(![r isKindOfClass:NSDictionary.class]){[self reply:@{@"error":@"Invalid request"} fd:fd];return;}
     NSString *op=r[@"op"];
-    if([op isEqual:@"status"]){[self reply:@{@"state":@(self.vm.state),@"network_devices":@(self.vm.networkDevices.count),@"shared_directories":@(self.vm.directorySharingDevices.count),@"transport":@"Virtio socket -> dedicated IPv4 gateway",@"socket_devices":@(self.vm.socketDevices.count),@"disk_caching_mode":@(self.rootDisk.cachingMode),@"disk_sync_mode":@(self.rootDisk.synchronizationMode),@"proxy_task_running":@(self.listener!=nil),@"memory_gib":@6,@"cpu_count":@4,@"input_version":@7,@"common_command_shortcuts":@YES,@"scroll_position_forwarding":@YES,@"private_input_channel_ready":@(self.guestInputReady),@"separate_input_responder":@(self.window.firstResponder==self.machineView),@"display_is_first_responder":@(self.window.firstResponder==self.machineView.displayView),@"last_input_ack":self.lastInputAck?:@{},@"application_event_router":@([NSApp isKindOfClass:WorkspaceApplication.class]),@"input_events":@{@"scroll":@(self.scrollEventCount),@"trackpad":@(self.trackpadEventCount),@"mouse":@(self.mouseEventCount),@"command_copy":@(self.copyShortcutCount),@"command_paste":@(self.pasteShortcutCount),@"command_control":@(self.controlShortcutCount),@"last_scroll":self.lastScrollMetadata?:@{}},@"host_input_method":@YES,@"copy_paste_shortcuts":@YES,@"trackpad_direction_correction":@(self.machineView.correctTrackpadDirection),@"completion_version":@1,@"completion_enabled":@(self.attention.enabled),@"completion_pending":@(self.attention.pending),@"control_version":@2,@"panel_ready":@(self.controls.panel!=nil),@"lease_live":@(BridgeAllowed()),@"automatic_clipboard_sharing":@(![self.controls.activeMode isEqual:@"off"]),@"clipboard_mode":self.controls.activeMode,@"attachment_version":@(self.controls.attachments?1:0),@"file_copy_version":@(self.controls.fileCopy?1:0),@"clipboard_reconnecting":@(self.controls.handshakeUntil>0 && self.controls.valid),@"wheel_multiplier":@(self.machineView.wheelMultiplier)} fd:fd];}
+    if([op isEqual:@"status"]){[self reply:@{@"state":@(self.vm.state),@"network_devices":@(self.vm.networkDevices.count),@"shared_directories":@(self.vm.directorySharingDevices.count),@"transport":@"Virtio socket -> dedicated IPv4 gateway",@"socket_devices":@(self.vm.socketDevices.count),@"disk_caching_mode":@(self.rootDisk.cachingMode),@"disk_sync_mode":@(self.rootDisk.synchronizationMode),@"proxy_task_running":@(self.listener!=nil),@"memory_gib":@6,@"cpu_count":@4,@"input_version":@7,@"common_command_shortcuts":@YES,@"scroll_position_forwarding":@YES,@"private_input_channel_ready":@(self.guestInputReady),@"separate_input_responder":@(self.window.firstResponder==self.machineView),@"display_is_first_responder":@(self.window.firstResponder==self.machineView.displayView),@"last_input_ack":self.lastInputAck?:@{},@"application_event_router":@([NSApp isKindOfClass:WorkspaceApplication.class]),@"input_events":@{@"scroll":@(self.scrollEventCount),@"trackpad":@(self.trackpadEventCount),@"mouse":@(self.mouseEventCount),@"command_copy":@(self.copyShortcutCount),@"command_paste":@(self.pasteShortcutCount),@"command_control":@(self.controlShortcutCount),@"last_scroll":self.lastScrollMetadata?:@{}},@"host_input_method":@YES,@"copy_paste_shortcuts":@YES,@"trackpad_direction_correction":@(self.machineView.correctTrackpadDirection),@"completion_version":@1,@"completion_enabled":@(self.attention.enabled),@"completion_pending":@(self.attention.pending),@"control_version":@2,@"panel_ready":@(self.controls.panel!=nil),@"startup_ready":@(self.controls.pendingStartup>0 && !self.headless && !self.shuttingDown),@"lease_live":@(BridgeAllowed()),@"automatic_clipboard_sharing":@(![self.controls.activeMode isEqual:@"off"]),@"clipboard_mode":self.controls.activeMode,@"attachment_version":@(self.controls.attachments?1:0),@"file_copy_version":@(self.controls.fileCopy?1:0),@"clipboard_reconnecting":@(self.controls.handshakeUntil>0 && self.controls.valid),@"wheel_multiplier":@(self.machineView.wheelMultiplier)} fd:fd];}
     else if([op isEqual:@"input-settings"]){
         NSNumber *gain=r[@"wheel_multiplier"],*correct=r[@"trackpad_direction_correction"];
         if((gain&&(![gain isKindOfClass:NSNumber.class]||![@[@1,@2,@4,@8]containsObject:gain]))||
@@ -603,9 +603,8 @@ static void Relay(int a,int b) {
                 reply=[self maintExchange:request timeout:timeout];
             if(IntegrationsLocked() || ![epoch isEqual:IntegrationEpoch()])reply=@{@"error":@"Revoked"};
             if(!reply)reply=@{@"error":@"Guest maintenance timed out; guest may still be booting"};
-            // Builder frames have their own job-level audit. No arguments or output enter the audit.
-            if(![request[@"channel"]isEqual:@"builder"] && !request[@"host_epoch"]){
-                BOOL ok=[reply[@"exit_code"]isEqual:@0];
+            if(!request[@"host_epoch"]){
+                BOOL ok=[request[@"hello"]isEqual:@YES]?[reply[@"hello"]isEqual:@YES]:[reply[@"exit_code"]isEqual:@0];
                 AuditEvent(@"maintenance",ok?@"ok":@"failed",ok?@"none":@"unavailable");
             }
             NSMutableData *payload=[[NSJSONSerialization dataWithJSONObject:reply options:0 error:NULL] mutableCopy]?:[NSMutableData data];
@@ -708,6 +707,10 @@ static void Relay(int a,int b) {
         if(!IntegrationsLocked()){
             NSDictionary *reply=[self maintExchange:@{@"host_epoch":@(NSDate.date.timeIntervalSince1970)} timeout:5];
             ok=[reply[@"clock_set"]isEqual:@YES];
+            if(ok && !self.headless)dispatch_async(dispatch_get_main_queue(),^{
+                if(!self.shuttingDown && self.vm.state==VZVirtualMachineStateRunning)
+                    [self.controls startSharing];
+            });
         }
         [self scheduleClockCheck:ok?600:3];
     });
@@ -746,6 +749,9 @@ static void Relay(int a,int b) {
     VZVirtioConsoleDeviceConfiguration *console=[[VZVirtioConsoleDeviceConfiguration alloc]init];
     console.ports[0]=[self port:@"workspace.maint" input:self.maintIn output:self.maintOut];
     self.controls=[WorkspacePanel new];
+    if(!self.headless && installed && provisioned &&
+       [NSFileManager.defaultManager fileExistsAtPath:[rootPath stringByAppendingPathComponent:@"ready.json"]])
+        [self.controls armStartup];
     console.ports[1]=[self port:@"org.workspacevm.clipboard.v2" input:self.controls.tx output:self.controls.rx];
     self.inputPortIn=[NSPipe pipe];self.inputPortOut=[NSPipe pipe];
     console.ports[2]=[self port:@"org.workspacevm.input" input:self.inputPortIn output:self.inputPortOut];
@@ -768,7 +774,7 @@ static void Relay(int a,int b) {
     self.controls.guestWindow=self.window;
     [self installNetworkStatus];
     NSMenu *bar=[NSMenu new];NSMenuItem *menuItem=[NSMenuItem new];[bar addItem:menuItem];NSMenu *appMenu=[NSMenu new];
-    NSMenuItem *panel=[appMenu addItemWithTitle:@"Claude 工作环境与权限…" action:@selector(show:) keyEquivalent:@""];panel.target=self.controls;
+    NSMenuItem *panel=[appMenu addItemWithTitle:@"SSH 与双向剪贴板…" action:@selector(show:) keyEquivalent:@""];panel.target=self.controls;
     NSMenuItem *completion=[appMenu addItemWithTitle:@"Claude 任务完成时提醒我" action:@selector(toggleCompletion:) keyEquivalent:@""];
     completion.target=self;completion.state=self.attention.enabled?NSControlStateValueOn:NSControlStateValueOff;
     [appMenu addItem:NSMenuItem.separatorItem];
