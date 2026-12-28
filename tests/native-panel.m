@@ -5,6 +5,28 @@
 #undef main
 #include <assert.h>
 
+@interface PanelStatusFixture : ConsoleHost
+@property(copy) NSDictionary *response;
+@end
+
+@implementation PanelStatusFixture
+- (void)reply:(NSDictionary*)obj fd:(int)fd {
+    (void)fd;
+    NSData *wire=[NSJSONSerialization dataWithJSONObject:obj options:0 error:NULL];
+    self.response=[NSJSONSerialization JSONObjectWithData:wire options:0 error:NULL];
+}
+- (void)checkReady:(BOOL)expected {
+    [self handleControl:-1 data:[@"{\"op\":\"status\"}" dataUsingEncoding:NSUTF8StringEncoding]];
+    // Python's strict startup check rejects JSON integers, including 0 and 1.
+    for(NSString *key in @[@"panel_ready",@"startup_ready"]){
+        NSNumber *flag=self.response[key];
+        assert(flag && CFGetTypeID((__bridge CFTypeRef)flag)==CFBooleanGetTypeID());
+    }
+    assert([self.response[@"panel_ready"]boolValue]);
+    assert([self.response[@"startup_ready"]boolValue]==expected);
+}
+@end
+
 int main(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
@@ -28,6 +50,16 @@ int main(void) {
         assert([actions isEqual:expected]);
         assert(controls.startupButtons.count==2 && !controls.startupButtons[@"ssh"].enabled);
         assert(controls.unlock.hidden);
+        rootPath=[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+        PanelStatusFixture *host=[PanelStatusFixture new];
+        host.controls=controls;
+        [host checkReady:NO];
+        controls.pendingStartup=2;
+        [host checkReady:YES];
+        host.headless=YES;
+        [host checkReady:NO];
+        host.headless=NO;host.shuttingDown=YES;
+        [host checkReady:NO];
         puts("Verified two sharing rows, startup choices, status refresh and legacy unlock");
     }
 }
